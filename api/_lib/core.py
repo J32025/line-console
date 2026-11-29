@@ -3,6 +3,7 @@ routes อยู่ใน _lib/routers/*.py"""
 from _lib import line
 from _lib import supa
 from _lib.auth import current_admin
+from _lib import notices
 from _lib import telegram
 from _lib.config import ANTHROPIC_API_KEY
 from _lib.config import ANTHROPIC_MODEL
@@ -200,7 +201,7 @@ async def health(request: Request, deep: int = 0, test_gemini: int = 0, test_uid
     checks["schema"] = {}
     for tb in ("slips", "payment_accounts", "postback_actions", "app_settings",
                "richmenu_history", "registrations", "webhook_jobs", "tasks",
-               "contact_notes", "classes", "attendance", "kb_articles", "postback_clicks"):
+               "contact_notes", "classes", "attendance", "kb_articles", "postback_clicks", "pending_notices"):
         try:
             n = await supa.count(tb)
             checks["schema"][tb] = f"ok ({n} rows)"
@@ -893,6 +894,7 @@ async def _evaluate_slip(ocr, exp_course, slip_id) -> dict:
 async def _handle_slips(img_events: list):
     notify_all = bool(await _get_setting("slip_notify_all_images", True))
     image_ai = await _image_ai_on()
+    notices.bind(img_events)
     acked: set = set()   # ส่งข้อความ "ขอตรวจสอบ" ให้ user คนละ 1 ครั้งต่อ batch (ส่งหลายรูปพร้อมกันไม่ต้องตอบซ้ำหลายรอบ)
 
     for e in img_events:
@@ -1041,6 +1043,9 @@ async def _handle_slips(img_events: list):
                 await _mark_registration_paid(uid, exp_course)
             except Exception as ex:
                 print("slip_verified post error:", ex)
+        # ตรวจอัตโนมัติผ่าน -> รอแจ้งใน reply ครั้งถัดไป (ผลอื่นรอแอดมินตัดสินก่อน)
+        if status == "verified" and slip_id:
+            await _queue_slip_notice(slip_id, uid, "verified")
 
         # แจ้งแอดมิน
         prof = await line.get_profile(uid)
@@ -1350,6 +1355,23 @@ async def _dev_commands_list(status: str) -> dict:
     except Exception as e:
         return {"schema_missing": True, "hint": f"ยังไม่ได้รัน migration 0021_dev_commands.sql — {e}", "commands": []}
     return {"commands": rows}
+
+
+_SLIP_NOTICE_TEXT = {
+    "verified": "✅ ตรวจสอบสลิปเรียบร้อยแล้ว\n\nสถานะ: 🟢 โอนเงินเรียบร้อยแล้ว รอติวตามเวลาที่กำหนด\nขอบคุณครับ 🙏",
+    "rejected": "สลิปที่ส่งมายังตรวจสอบไม่ผ่าน รบกวนส่งใหม่หรือติดต่อแอดมินครับ 🙏",
+}
+
+
+async def _queue_slip_notice(slip_id, uid: str, status: str, actor: str = "system", text: str | None = None) -> str:
+    """เก็บผลสลิปไว้แจ้งลูกค้าใน reply ครั้งถัดไป"""
+    body = (text or _SLIP_NOTICE_TEXT[status])[:4900]
+    msg = {"type": "text", "text": body}
+    # ปุ่มใบเสร็จต้องอยู่ในตัวข้อความ (quick reply จะหายเมื่อไม่ใช่ข้อความสุดท้ายของชุด) · buttons รับ 160 ตัวอักษร
+    if status == "verified" and len(body) <= 160 and await _get_setting("send_receipt", True) is not False:
+        msg = {"type": "template", "altText": body, "template": {"type": "buttons", "text": body, "actions": [
+            {"type": "postback", "label": "📄 ดูใบเสร็จ", "data": _RECEIPT_POSTBACK, "displayText": "ขอดูใบเสร็จ"}]}}
+    return await notices.queue(uid, f"slip:{slip_id}", f"slip_{status}", msg, actor)
 
 
 _RECEIPT_POSTBACK = "ACT_VIEW_RECEIPT"   # ปุ่ม quick reply "ดูใบเสร็จ" แนบกับข้อความยืนยันสลิป — กดแล้วตอบผ่าน reply token
@@ -3211,6 +3233,7 @@ async def _reply_or_push(uid: str, msgs: list) -> tuple[int, str, str | None]:
         tok = row[0].get("last_reply_token") if row else None
         at = row[0].get("last_reply_token_at") if row else None
         if tok and at and (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(at)).total_seconds() < 60:
+            notices.bind_token(tok, uid)
             code, txt = await line.reply(tok, msgs)
             if code == 200:
                 await supa.update("line_users", {"last_reply_token": None}, {"line_user_id": f"eq.{uid}"})
@@ -3342,7 +3365,7 @@ BACKUP_TABLES = ("admins", "line_users", "auto_replies", "segments", "message_te
                  "rich_menus", "scheduled_jobs", "registrations", "slips", "payment_accounts",
                  "postback_actions", "automations", "app_settings", "liff_apps",
                  "tasks", "classes", "attendance", "contact_notes", "kb_articles",
-                 "richmenu_history", "follow_history")
+                 "richmenu_history", "follow_history", "pending_notices")
 
 
 async def _make_backup():

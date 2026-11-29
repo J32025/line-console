@@ -112,8 +112,10 @@ export default function Slips() {
   const act = async (s, status) => {
     setBusy(s.id)
     try {
-      await api.updateSlip(s.id, { status })
-      t.ok((status === 'verified' ? 'ยืนยันแล้ว' : 'ปฏิเสธแล้ว') + ' (ไม่มีการส่งข้อความแจ้งผู้ใช้)')
+      const r = await api.updateSlip(s.id, { status })
+      const done = status === 'verified' ? 'ยืนยันแล้ว' : 'ปฏิเสธแล้ว'
+      if (r.notice === 'unavailable') t.err(`${done} แต่เก็บข้อความแจ้งลูกค้าไม่ได้ (ตรวจว่ารัน migration 0026 แล้ว)`)
+      else t.ok(`${done} · จะแจ้งลูกค้าเมื่อทักหรือกดปุ่มเข้ามาครั้งถัดไป`)
       load()
     } catch (e) { t.err(e.message) } finally { setBusy(0) }
   }
@@ -146,6 +148,8 @@ export default function Slips() {
                 {s.ref && <div className="muted xs">ref: {s.ref}</div>}
                 {s.auto_note && <div className="xs" style={{ color: s.status === 'verified' ? 'var(--primary-d)' : 'var(--warn)' }}>{s.auto_note}</div>}
                 <div className="muted xs">{new Date(s.created_at).toLocaleString('th-TH')}</div>
+                {s.notice?.status === 'sent' && <div className="xs">✅ แจ้งลูกค้าแล้ว {new Date(s.notice.sent_at).toLocaleString('th-TH')}</div>}
+                {(s.notice?.status === 'pending' || s.notice?.status === 'sending') && <div className="xs" style={{ color: 'var(--warn)' }}>⏳ รอแจ้งลูกค้าเมื่อทักเข้ามา</div>}
                 {(s.status === 'new' || s.status === 'review') && (
                   <div className="row" style={{ marginTop: 6 }}>
                     <button className="xs primary" disabled={busy === s.id} onClick={() => act(s, 'verified')}>

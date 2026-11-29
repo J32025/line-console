@@ -1,4 +1,6 @@
 """routes กลุ่ม billing — แยกจาก api/index.py"""
+from _lib import notices
+from _lib.core import _queue_slip_notice
 from _lib import line
 from _lib import supa
 from _lib.auth import current_admin
@@ -82,8 +84,10 @@ async def list_slips(admin=Depends(current_admin), status: str = "", limit: int 
             "select": "line_user_id,display_name,picture_url",
             "line_user_id": f"in.({','.join(uids)})", "limit": "500"}):
             names[r["line_user_id"]] = r
+    sent_map = await notices.latest_by_key([f"slip:{s['id']}" for s in slips])
     for s in slips:
         s["user"] = names.get(s["line_user_id"], {})
+        s["notice"] = sent_map.get(f"slip:{s['id']}")
     new_count = await supa.count("slips", {"status": "eq.new"})
     return {"slips": slips, "new_count": new_count}
 
@@ -97,7 +101,7 @@ async def update_slip(sid: int, req: Request, admin=Depends(current_admin)):
         patch["reviewed_at"] = NOW()
     await supa.update("slips", patch, {"id": f"eq.{sid}"})
     row = None
-    if b.get("status") == "verified":
+    if b.get("status") in ("verified", "rejected"):
         r = await supa.select("slips", params={
             "id": f"eq.{sid}", "select": "line_user_id,expected_course,amount,bank,ref,slip_date", "limit": "1"})
         row = r[0] if r else None
@@ -109,9 +113,13 @@ async def update_slip(sid: int, req: Request, admin=Depends(current_admin)):
             await _mark_registration_paid(row["line_user_id"], row.get("expected_course"))
         except Exception as e:
             print("slip_verified enroll error:", e)
-    if b.get("replyUser"):   # หน้าเว็บเก่าอาจยังส่งมา — บอกให้ชัดว่าไม่ได้แจ้งผู้ใช้
-        return {"ok": True, "notified": False, "note": line.PAID_SEND_OFF}
-    return {"ok": True}
+    notice = None
+    if row and b.get("notify", True) is not False:
+        notice = await _queue_slip_notice(sid, row["line_user_id"], b["status"],
+                                          admin["userId"], b.get("replyText"))
+    elif b.get("status") in ("new", "review"):
+        await notices.cancel(f"slip:{sid}")     # ดึงผลกลับไปตรวจใหม่ -> ไม่ส่งผลเก่า
+    return {"ok": True, "notice": notice}
 
 
 @router.get("/api/payment-accounts")

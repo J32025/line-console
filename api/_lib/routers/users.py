@@ -688,7 +688,7 @@ async def user_export(uid: str, admin=Depends(current_admin)):
     """PDPA — ข้อมูลทั้งหมดของลูกค้าคนนี้ (สำหรับคำขอเข้าถึงข้อมูล)"""
     out: dict = {"exported_at": NOW(), "line_user_id": uid}
     for tb in ("line_users", "registrations", "slips", "contact_notes", "tasks", "messages",
-               "webhook_events", "follow_history", "richmenu_history", "attendance", "link_clicks"):
+               "webhook_events", "follow_history", "richmenu_history", "attendance", "link_clicks", "pending_notices"):
         try:
             out[tb] = await supa.select(tb, params={
                 "line_user_id": f"eq.{uid}", "select": "*", "limit": "2000"})
@@ -710,7 +710,7 @@ async def user_forget(uid: str, req: Request, admin=Depends(current_admin)):
     }, {"line_user_id": f"eq.{uid}"})
     await supa.update("registrations", {"name": None, "tel": None, "email": None, "org": None},
                      {"line_user_id": f"eq.{uid}"})
-    for tb in ("contact_notes", "messages"):
+    for tb in ("contact_notes", "messages", "pending_notices"):
         try:
             await supa.delete(tb, {"line_user_id": f"eq.{uid}"})
         except Exception:
@@ -728,7 +728,7 @@ async def users_merge(req: Request, admin=Depends(current_admin)):
         raise HTTPException(400, "ต้องระบุ from / into เป็น userId คนละอัน")
     moved = {}
     for tb in ("registrations", "slips", "tasks", "contact_notes", "messages", "webhook_events",
-               "follow_history", "richmenu_history", "attendance"):
+               "follow_history", "richmenu_history", "attendance", "pending_notices"):
         try:
             r = await supa.update(tb, {"line_user_id": dst}, {"line_user_id": f"eq.{src}"})
             moved[tb] = len(r or [])

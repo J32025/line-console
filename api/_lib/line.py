@@ -3,6 +3,7 @@ import asyncio
 
 import httpx
 
+from . import notices
 from .config import LINE_API, LINE_DATA_API, LINE_CHANNEL_ACCESS_TOKEN
 
 
@@ -197,6 +198,11 @@ async def start_loading(user_id: str, seconds: int = 20):
 
 
 async def reply(reply_token: str, messages: list):
+    """reply ฟรี — ถ้า token นี้เป็นแชต 1:1 ที่มีข้อความรอส่ง จะแนบไปด้วย"""
+    return await notices.reply_with_notices(reply_token, messages, _send_reply)
+
+
+async def _send_reply(reply_token: str, messages: list):
     # reply token หมดอายุเร็ว — ไม่ต้อง retry, timeout สั้น
     try:
         async with httpx.AsyncClient(timeout=10) as c:
