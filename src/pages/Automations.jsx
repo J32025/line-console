@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import PaidSendOff from '../components/PaidSendOff.jsx'
 import { api } from '../lib/api.js'
 import { Spinner, InlineSpinner, useToast } from '../lib/ui.jsx'
 import { blank } from '../lib/messageTypes.js'
@@ -42,6 +43,7 @@ export default function Automations() {
   return (
     <div>
       <h1>Automation Flow</h1>
+      <PaidSendOff>Automation ทุกขั้นจะไม่ถูกส่ง คิวที่ถึงกำหนดจะถูกปิดเป็น skipped</PaidSendOff>
 
       <section className="card">
         <div className="row spread">

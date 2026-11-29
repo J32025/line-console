@@ -3,7 +3,7 @@ routes อยู่ใน _lib/routers/*.py"""
 from _lib import line
 from _lib import supa
 from _lib.auth import current_admin
-from _lib.config import ALERT_USER_IDS
+from _lib import telegram
 from _lib.config import ANTHROPIC_API_KEY
 from _lib.config import ANTHROPIC_MODEL
 from _lib.config import APP_URL
@@ -128,8 +128,8 @@ _alert_last: dict[str, float] = {}
 
 
 async def alert_admin(subject: str, detail: str = "", throttle_key: str | None = None):
-    """แจ้ง error เข้า LINE ของแอดมิน (throttle 10 นาที/key)"""
-    if not ALERT_USER_IDS:
+    """แจ้งแอดมินทาง Telegram (throttle 10 นาที/key)"""
+    if not telegram.configured():
         print("ALERT:", subject, detail)
         return
     k = throttle_key or subject
@@ -139,11 +139,7 @@ async def alert_admin(subject: str, detail: str = "", throttle_key: str | None =
     text = f"⚠️ LINE Console\n{subject}"
     if detail:
         text += f"\n\n{detail[:400]}"
-    for uid in ALERT_USER_IDS:
-        try:
-            await line.push(uid, [{"type": "text", "text": text}])
-        except Exception:
-            pass
+    await telegram.send(text)
 
 
 async def _deep_health_allowed(request: Request) -> bool:
@@ -180,7 +176,7 @@ async def health(request: Request, deep: int = 0, test_gemini: int = 0, test_uid
         "line_secret": bool(LINE_CHANNEL_SECRET),
         "liff_channel_id": bool(LIFF_CHANNEL_ID),
         "supabase": bool(SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY),
-        "alerts": bool(ALERT_USER_IDS),
+        "alerts": telegram.configured(),
     }
     try:
         await supa.count("admins")
@@ -803,7 +799,7 @@ async def _image_ai_on() -> bool:
 
 
 async def _reply_image(e: dict, uid: str, mid: str, text: str, by: str = "auto") -> bool:
-    """ตอบรูปที่ user ส่งมา — ผ่าน reply token (ฟรี) ถ้าใช้ไม่ได้ค่อย push (นับโควต้าข้อความ)
+    """ตอบรูปที่ user ส่งมา — ผ่าน reply token (ฟรี) เท่านั้น ใช้ไม่ได้ = ไม่ส่ง
     ไม่ตอบถ้าแอดมินกำลังคุยเอง (auto_reply_paused) หรือเคยตอบรูปนี้ไปแล้ว (กันคิวงานรันซ้ำแล้วตอบซ้ำ)"""
     if not text:
         return False
@@ -823,11 +819,6 @@ async def _reply_image(e: dict, uid: str, mid: str, text: str, by: str = "auto")
     code = 0
     if e.get("replyToken"):
         code, _ = await line.reply(e["replyToken"], msgs)
-    if code != 200:
-        try:
-            code, *_ = await line.push(uid, msgs)
-        except Exception:
-            code = 0
     if code != 200:
         return False
     try:

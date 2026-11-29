@@ -111,31 +111,4 @@ async def class_attendance(cid: int, req: Request, admin=Depends(current_admin))
 
 @router.post("/api/classes/{cid}/message")
 async def class_message(cid: int, req: Request, admin=Depends(current_admin)):
-    rows = await supa.select("classes", params={"id": f"eq.{cid}", "select": "*", "limit": "1"})
-    if not rows:
-        raise HTTPException(404, "ไม่พบคลาส")
-    cls = rows[0]
-    b = await req.json()
-    roster = await supa.select("registrations", params={
-        "select": "line_user_id,name,course_raw", "class_id": f"eq.{cid}", "limit": "1000"})
-    uids = list({r["line_user_id"] for r in roster if r.get("line_user_id")})
-    if not uids:
-        raise HTTPException(400, "คลาสนี้ยังไม่มีนักเรียน")
-    text = (b.get("text") or "")
-    text = (text.replace("{zoom}", cls.get("zoom_url") or "")
-                .replace("{materials}", cls.get("materials_url") or "")
-                .replace("{class}", cls.get("name") or cls.get("course") or "")
-                .replace("{schedule}", cls.get("schedule") or "")
-                .replace("{start}", str(cls.get("start_date") or "")))
-    msgs = [{"type": "text", "text": text}]
-    sent = failed = 0
-    for i in range(0, len(uids), 500):
-        code, *_ = await line.multicast(uids[i:i + 500], msgs)
-        if code == 200:
-            sent += len(uids[i:i + 500])
-        else:
-            failed += len(uids[i:i + 500])
-    await supa.insert("broadcasts", {"actor": admin["userId"], "kind": "multicast",
-                                     "target_count": len(uids), "messages": msgs,
-                                     "status": "sent" if not failed else "failed"})
-    return {"ok": not failed, "sent": sent, "failed": failed}
+    raise HTTPException(410, line.PAID_SEND_OFF)

@@ -1,7 +1,7 @@
 """routes กลุ่ม cron — แยกจาก api/index.py"""
 from _lib import line
 from _lib import supa
-from _lib.config import ALERT_USER_IDS
+from _lib import telegram
 from _lib.config import ANTHROPIC_API_KEY
 from _lib.config import APP_URL
 from _lib.config import ENFORCE_EXCLUDE_MENUS
@@ -51,7 +51,7 @@ async def cron_dev_commands_list(request: Request, status: str = "pending"):
 
 @router.post("/api/cron/dev-commands/{cid}/complete")
 async def cron_dev_commands_complete(cid: int, request: Request):
-    """ปิดงานคำสั่ง + ส่งผลสรุปกลับให้ผู้สั่งทาง LINE (ถ้า notify=true) — body: {result, notify, status}"""
+    """ปิดงานคำสั่ง + ส่งผลสรุปให้แอดมินทาง Telegram (ถ้า notify=true) — body: {result, notify, status}"""
     _check_cron_key(request)
     b = await _json_obj(request)
     status = b.get("status") if b.get("status") in ("done", "failed") else "done"
@@ -60,10 +60,7 @@ async def cron_dev_commands_complete(cid: int, request: Request):
     await supa.update("dev_commands", {"status": status, "result": result, "processed_at": NOW()}, {"id": f"eq.{cid}"})
     if b.get("notify", True) and row:
         emoji = "✅" if status == "done" else "⚠️"
-        try:
-            await line.push(row[0]["line_user_id"], [{"type": "text", "text": f"{emoji} คำสั่ง #{cid} {('เสร็จแล้ว' if status == 'done' else 'ทำไม่สำเร็จ')}ครับ\n{result}"}])
-        except Exception as e:
-            print("dev command notify push error:", e)
+        await telegram.send(f"{emoji} คำสั่ง #{cid} {('เสร็จแล้ว' if status == 'done' else 'ทำไม่สำเร็จ')}ครับ\n{result}")
     return {"ok": True}
 
 
@@ -340,7 +337,7 @@ async def cron_slips_summary(request: Request):
 
 @router.api_route("/api/cron/daily-digest", methods=["GET", "POST"])
 async def cron_daily_digest(request: Request):
-    """สรุปประจำวันส่งเข้า LINE แอดมิน"""
+    """สรุปประจำวันส่งเข้า Telegram แอดมิน"""
     _check_cron_key(request)
     y0 = (dt.date.today() - dt.timedelta(days=1)).isoformat()
     t0 = dt.date.today().isoformat()
@@ -389,15 +386,9 @@ async def cron_daily_digest(request: Request):
     lines.extend(health)
     lines.append(f"\nเปิดดู: {APP_URL}")
     text = "\n".join(lines)
-    if request.query_params.get("dry") == "1":   # ดูตัวอย่างเฉย ๆ ไม่ส่งเข้า LINE ไม่บันทึก log
+    if request.query_params.get("dry") == "1":   # ดูตัวอย่างเฉย ๆ ไม่ส่งจริง ไม่บันทึก log
         return {"ok": True, "dry": True, "sent": 0, "preview": text}
-    sent = 0
-    for uid in ALERT_USER_IDS:
-        try:
-            code, *_ = await line.push(uid, [{"type": "text", "text": text}])
-            sent += (code == 200)
-        except Exception:
-            pass
+    sent, _errors = await telegram.send(text)
     await supa.log_operation("cron", "daily.digest", None, {"sent": sent})
     return {"ok": True, "sent": sent, "preview": text}
 
@@ -423,51 +414,12 @@ async def cron_run_automations(request: Request):
     if not due:
         await supa.log_operation("cron", "automation.run", None, {"ran": 0})  # heartbeat
         return {"ok": True, "ran": 0}
-    autos = {a["id"]: a for a in await supa.select("automations", params={"select": "*"})}
-    sent = failed = 0
+    # automation ส่งด้วย push ซึ่งยกเลิกแล้ว -> ปิดคิวที่ถึงกำหนดเป็น skipped (ไม่ให้ค้างสะสม)
     for run in due:
-        a = autos.get(run["automation_id"])
-        if not a or not a.get("enabled"):
-            await supa.update("automation_runs", {"status": "skipped"}, {"id": f"eq.{run['id']}"})
-            continue
-        steps = a.get("steps") or []
-        idx = run["step_idx"]
-        if idx >= len(steps):
-            await supa.update("automation_runs", {"status": "done"}, {"id": f"eq.{run['id']}"})
-            continue
-        # ยังตามอยู่ไหม
-        u = await supa.select("line_users", params={
-            "select": "is_following", "line_user_id": f"eq.{run['line_user_id']}", "limit": "1"})
-        if not u or not u[0].get("is_following"):
-            await supa.update("automation_runs", {"status": "skipped"}, {"id": f"eq.{run['id']}"})
-            continue
-        msgs = _normalize_messages(steps[idx].get("messages", []))
-        code, _, _ = await line.push(run["line_user_id"], msgs)
-        ok = code == 200
-        sent += ok
-        failed += (not ok)
-        try:
-            await supa.insert("messages", [{"line_user_id": run["line_user_id"], "direction": "out",
-                                            "by": "automation", "msg_type": m.get("type"),
-                                            "text": m.get("text"), "payload": m} for m in msgs])
-        except Exception:
-            pass
-        await supa.update("automation_runs", {"status": "done" if ok else "failed"}, {"id": f"eq.{run['id']}"})
-        # step ถัดไป
-        if ok and idx + 1 < len(steps):
-            nxt = steps[idx + 1]
-            delay = int(nxt.get("delayHours", 0)) * 3600 + int(nxt.get("delayMinutes", 0)) * 60
-            run_at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=max(delay, 60))).isoformat()
-            try:
-                await supa.insert("automation_runs", {
-                    "automation_id": a["id"], "line_user_id": run["line_user_id"],
-                    "step_idx": idx + 1, "run_at": run_at, "status": "pending"})
-            except Exception:
-                pass
-        if ok and idx == 0:
-            await supa.update("automations", {"runs": (a.get("runs") or 0) + 1}, {"id": f"eq.{a['id']}"})
-    await supa.log_operation("cron", "automation.run", {"due": len(due)}, {"sent": sent, "failed": failed})
-    return {"ok": True, "ran": len(due), "sent": sent, "failed": failed}
+        await supa.update("automation_runs", {"status": "skipped"}, {"id": f"eq.{run['id']}"})
+    await supa.log_operation("cron", "automation.run", {"due": len(due)},
+                             {"sent": 0, "skipped": len(due), "reason": "paid_send_off"})
+    return {"ok": True, "ran": 0, "skipped": len(due), "reason": line.PAID_SEND_OFF}
 
 
 @router.api_route("/api/cron/run-scheduled", methods=["GET", "POST"])
@@ -483,13 +435,7 @@ async def cron_run_scheduled(request: Request):
         try:
             kind = job["kind"]
             if kind == "broadcast":
-                sched_msgs = _normalize_messages(p.get("messages", []))
-                sbid, sched_msgs = await _broadcast_begin(job.get("created_by"), "broadcast", sched_msgs, None)
-                code, txt, rid = await line.broadcast(sched_msgs)
-                ok = code == 200
-                await _broadcast_finish(sbid, status="sent" if ok else "failed", line_request_id=rid,
-                                        error=None if ok else txt[:300])
-                res = {"code": code, "requestId": rid}
+                ok, res = False, {"error": line.PAID_SEND_OFF}
             elif kind == "richmenu_default":
                 ok, txt = await line.richmenu_set_default(p["richMenuId"])
                 res = {"ok": ok, "resp": txt[:150]}
@@ -530,7 +476,7 @@ async def cron_registrations_nonfriends(request: Request):
 
 @router.api_route("/api/cron/task-reminders", methods=["GET", "POST"])
 async def cron_task_reminders(request: Request):
-    """แจ้งเตือนแอดมินแต่ละคนถ้ามีงานเกินกำหนด (push เข้า LINE)"""
+    """แจ้งเตือนงานเกินกำหนดเข้า Telegram (แยกข้อความตามผู้รับผิดชอบ)"""
     _check_cron_key(request)
     overdue = await supa.select("tasks", params={
         "select": "assigned_to,title,due_at", "status": "eq.open", "due_at": f"lt.{NOW()}", "limit": "500"})
@@ -538,16 +484,20 @@ async def cron_task_reminders(request: Request):
     for t in overdue:
         if t.get("assigned_to"):
             by_admin.setdefault(t["assigned_to"], []).append(t)
+    if not by_admin:
+        return {"ok": True, "admins_notified": 0, "overdue": len(overdue)}
+    try:
+        names = {a["line_user_id"]: a.get("name") for a in
+                 await supa.select("admins", params={"select": "line_user_id,name"})}
+    except Exception:
+        names = {}
     sent = 0
     for uid, items in by_admin.items():
-        txt = f"⏰ งานเกินกำหนด {len(items)} รายการ\n" + "\n".join(
+        txt = f"⏰ {names.get(uid) or uid[:12]}: งานเกินกำหนด {len(items)} รายการ\n" + "\n".join(
             f"• {i['title']}" for i in items[:8]) + (f"\n…และอีก {len(items)-8}" if len(items) > 8 else "")
         txt += f"\n\nดูทั้งหมด: {APP_URL}/tasks"
-        try:
-            code, *_ = await line.push(uid, [{"type": "text", "text": txt}])
-            sent += (code == 200)
-        except Exception:
-            pass
+        ok_count, _errors = await telegram.send(txt)
+        sent += bool(ok_count)
     return {"ok": True, "admins_notified": sent, "overdue": len(overdue)}
 
 

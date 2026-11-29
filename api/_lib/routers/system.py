@@ -1,5 +1,6 @@
 """routes กลุ่ม system — แยกจาก api/index.py"""
 from _lib import supa
+from _lib import telegram
 from _lib.auth import current_admin
 from _lib.config import APP_URL
 from _lib.config import LIFF_CHANNEL_ID
@@ -205,6 +206,15 @@ async def set_setting(req: Request, admin=Depends(current_admin)):
     await supa.upsert("app_settings", {"key": b["key"], "value": b["value"], "updated_at": NOW()},
                       on_conflict="key")
     return {"ok": True}
+
+
+@router.post("/api/telegram/test")
+async def telegram_test(admin=Depends(current_admin)):
+    """ส่งข้อความทดสอบเข้า Telegram — ใช้ยืนยันว่าแจ้งเตือนแอดมินถึงจริง"""
+    sent, errors = await telegram.send("✅ LINE Console: ทดสอบแจ้งเตือนผ่าน Telegram สำเร็จ")
+    if not sent:
+        raise HTTPException(400, "ส่ง Telegram ไม่สำเร็จ: " + "; ".join(errors)[:300])
+    return {"ok": True, "sent": sent, "errors": errors}
 
 
 @router.get("/api/admins")

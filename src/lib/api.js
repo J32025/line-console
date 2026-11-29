@@ -148,6 +148,7 @@ export const api = {
 
   health: () => req('GET', '/health?deep=1'),
   backupNow: () => req('POST', '/backup/now'),
+  telegramTest: () => req('POST', '/telegram/test'),
   backupList: () => req('GET', '/backup/list'),
   backupGet: (id) => req('GET', `/backup/${id}`),
 

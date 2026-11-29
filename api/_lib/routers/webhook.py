@@ -313,13 +313,7 @@ async def reply_to_event(eid: int, req: Request, admin=Depends(current_admin)):
     msgs = _normalize_messages(b.get("messages", []))
     code, txt = await line.reply(ev["reply_token"], msgs)
     if code != 200:
-        # reply token หมดอายุ -> fallback เป็น push
-        if ev.get("line_user_id"):
-            pc, ptxt, prid = await line.push(ev["line_user_id"], msgs)
-            if pc == 200:
-                await supa.update("webhook_events", {"auto_replied": True}, {"id": f"eq.{eid}"})
-                return {"ok": True, "via": "push", "note": f"reply token ใช้ไม่ได้ (อายุ {int(age)}s) เลยส่ง push แทน"}
-        raise HTTPException(400, f"reply ไม่สำเร็จ: {txt[:150]}")
+        raise HTTPException(400, f"reply ไม่สำเร็จ (token ใช้ได้ราว 1 นาที และไม่มีการส่ง push แทนแล้ว): {txt[:150]}")
     await supa.update("webhook_events", {"auto_replied": True}, {"id": f"eq.{eid}"})
     return {"ok": True, "via": "reply"}
 

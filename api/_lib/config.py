@@ -14,8 +14,9 @@ OPEN_SIGNUP = os.environ.get("OPEN_SIGNUP", "").lower() in ("1", "true", "yes")
 # secret สำหรับ endpoint /api/cron/* (เรียกโดย Supabase pg_cron)
 CRON_SECRET = os.environ.get("CRON_SECRET", "").strip()
 
-# LINE userId ที่จะรับแจ้งเตือน error ของระบบ (คั่นด้วย ,) — ว่าง = ไม่แจ้ง
-ALERT_USER_IDS = [u.strip() for u in os.environ.get("ALERT_USER_IDS", "").split(",") if u.strip()]
+# แจ้งเตือนแอดมินผ่าน Telegram — token จาก @BotFather, chat id ของแอดมิน/กลุ่ม (หลายค่าคั่นด้วย ,) ว่าง = ไม่แจ้ง
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_CHAT_IDS = [u.strip() for u in os.environ.get("TELEGRAM_CHAT_ID", "").split(",") if u.strip()]
 
 # LINE Login channel (สำหรับ LIFF) — ดึงรายการ LIFF จาก LINE อัตโนมัติได้ 2 วิธี:
 #  (ก) ใส่ LINE_LOGIN_CHANNEL_TOKEN โดยตรง (channel access token ของ Login channel)

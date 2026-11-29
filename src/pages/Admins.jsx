@@ -126,6 +126,10 @@ export default function Admins({ me }) {
           </table>
         )}
         <button className="sm" onClick={loadSys} style={{ marginTop: 8 }}>เช็คใหม่</button>
+        <button className="sm" style={{ marginTop: 8, marginLeft: 6 }}
+                onClick={() => api.telegramTest().then((r) => t.ok(`ส่ง Telegram แล้ว ${r.sent} ปลายทาง`)).catch((e) => t.err(e.message))}>
+          ทดสอบแจ้งเตือน Telegram
+        </button>
       </section>
 
       <section className="card">

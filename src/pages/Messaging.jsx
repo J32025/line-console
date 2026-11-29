@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import PaidSendOff from '../components/PaidSendOff.jsx'
 import { api } from '../lib/api.js'
 import { useToast, InlineSpinner } from '../lib/ui.jsx'
 import { blank } from '../lib/messageTypes.js'
@@ -220,6 +221,7 @@ export default function Messaging() {
   return (
     <div>
       <h1>ส่งข้อความ</h1>
+      <PaidSendOff>ปุ่มส่ง/ตั้งเวลา broadcast ในหน้านี้ใช้ไม่ได้ · ยังใช้สร้างและดูตัวอย่างข้อความได้ · ตอบลูกค้าได้ด้วย reply หลังลูกค้าทัก</PaidSendOff>
 
       <div className="msg-layout">
         {/* ---------- ซ้าย: ตัวแก้ไข ---------- */}

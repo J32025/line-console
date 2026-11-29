@@ -21,7 +21,7 @@ export default function Events() {
     setBusy(true)
     try {
       const r = await api.post(`/events/${replyTo.id}/reply`, { messages: [replyText] })
-      t.ok(r.note || (r.via === 'push' ? 'ส่งแบบ push' : 'ตอบกลับแล้ว'))
+      t.ok(r.note || 'ตอบกลับแล้ว')
       setReplyTo(null); setReplyText(''); loadEvents()
     } catch (e) { t.err(e.message) } finally { setBusy(false) }
   }
@@ -79,7 +79,7 @@ export default function Events() {
               </table>
             </div>
           )}
-          <p className="muted xs">reply token ของ LINE ใช้ได้ครั้งเดียว ภายใน ~1 นาที — ถ้าหมดอายุระบบจะส่งแบบ push แทน (กินโควตา)</p>
+          <p className="muted xs">reply token ของ LINE ใช้ได้ครั้งเดียว ภายใน ~1 นาที — ถ้าหมดอายุจะส่งไม่ได้</p>
         </section>
       )}
 

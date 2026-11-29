@@ -97,21 +97,10 @@ async def update_slip(sid: int, req: Request, admin=Depends(current_admin)):
         patch["reviewed_at"] = NOW()
     await supa.update("slips", patch, {"id": f"eq.{sid}"})
     row = None
-    if b.get("replyUser") or b.get("status") == "verified":
+    if b.get("status") == "verified":
         r = await supa.select("slips", params={
             "id": f"eq.{sid}", "select": "line_user_id,expected_course,amount,bank,ref,slip_date", "limit": "1"})
         row = r[0] if r else None
-    # ตอบ user ถ้าขอ (ไม่มี reply token ให้ใช้ในจังหวะนี้ — มาจากปุ่มในคอนโซล ไม่ใช่ event จาก LINE — จึงต้อง push)
-    # แนบปุ่ม "ดูใบเสร็จ" แทนการ push ใบเสร็จแยกอีกฉบับ (ลดจำนวนข้อความ push ลง 1 ฉบับ/ครั้ง)
-    if b.get("replyUser") and row:
-        msg = {"type": "text", "text": b.get("replyText") or
-               ("✅ ตรวจสอบสลิปเรียบร้อยแล้ว\n\nสถานะ: 🟢 โอนเงินเรียบร้อยแล้ว รอติวตามเวลาที่กำหนด\nขอบคุณครับ 🙏"
-                if b["status"] == "verified" else
-                "สลิปที่ส่งมายังตรวจสอบไม่ผ่าน รบกวนส่งใหม่หรือติดต่อแอดมินครับ 🙏")}
-        if b["status"] == "verified" and not b.get("replyText") and await _get_setting("send_receipt", True) is not False:
-            msg["quickReply"] = {"items": [{"type": "action", "action": {
-                "type": "postback", "label": "📄 ดูใบเสร็จ", "data": _RECEIPT_POSTBACK, "displayText": "ขอดูใบเสร็จ"}}]}
-        await line.push(row["line_user_id"], [msg])
     # เข้า automation trigger=slip_verified (แอดมินกดผ่านเอง)
     if b.get("status") == "verified" and row:
         try:
@@ -120,6 +109,8 @@ async def update_slip(sid: int, req: Request, admin=Depends(current_admin)):
             await _mark_registration_paid(row["line_user_id"], row.get("expected_course"))
         except Exception as e:
             print("slip_verified enroll error:", e)
+    if b.get("replyUser"):   # หน้าเว็บเก่าอาจยังส่งมา — บอกให้ชัดว่าไม่ได้แจ้งผู้ใช้
+        return {"ok": True, "notified": False, "note": line.PAID_SEND_OFF}
     return {"ok": True}
 
 
@@ -750,24 +741,4 @@ async def registration_update(rid: int, req: Request, admin=Depends(current_admi
 @router.post("/api/registrations/message")
 async def registrations_message(req: Request, admin=Depends(current_admin)):
     """ส่งข้อความหาผู้ลงทะเบียนตาม filter (course / paid)"""
-    b = await req.json()
-    params = {"select": "line_user_id"}
-    if b.get("course"):
-        params["course"] = f"eq.{b['course']}"
-    if b.get("paid") in ("true", "false", True, False):
-        params["paid"] = f"eq.{str(b['paid']).lower()}"
-    rows = await supa.select_all("registrations", params=params)
-    uids = list({r["line_user_id"] for r in rows if r.get("line_user_id")})
-    if not uids:
-        raise HTTPException(400, "ไม่มีปลายทาง")
-    msgs = _normalize_messages(b.get("messages", []))
-    bid, msgs = await _broadcast_begin(admin["userId"], "multicast", msgs, len(uids))
-    sent = failed = 0
-    for i in range(0, len(uids), 500):
-        code, _txt, _rid = await line.multicast(uids[i:i + 500], msgs)
-        if code == 200:
-            sent += len(uids[i:i + 500])
-        else:
-            failed += len(uids[i:i + 500])
-    await _broadcast_finish(bid, status="sent" if failed == 0 else "failed")
-    return {"ok": failed == 0, "target": len(uids), "sent": sent, "failed": failed}
+    raise HTTPException(410, line.PAID_SEND_OFF)

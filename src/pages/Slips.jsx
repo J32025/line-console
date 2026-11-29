@@ -109,11 +109,11 @@ export default function Slips() {
   useEffect(() => { load() }, [tab]) // eslint-disable-line
   useEffect(() => { const i = setInterval(() => { if (!document.hidden) load() }, 30000); return () => clearInterval(i) }, [tab]) // eslint-disable-line
 
-  const act = async (s, status, replyUser) => {
+  const act = async (s, status) => {
     setBusy(s.id)
     try {
-      await api.updateSlip(s.id, { status, replyUser })
-      t.ok(status === 'verified' ? 'ยืนยันแล้ว' : 'ปฏิเสธแล้ว')
+      await api.updateSlip(s.id, { status })
+      t.ok((status === 'verified' ? 'ยืนยันแล้ว' : 'ปฏิเสธแล้ว') + ' (ไม่มีการส่งข้อความแจ้งผู้ใช้)')
       load()
     } catch (e) { t.err(e.message) } finally { setBusy(0) }
   }
@@ -148,10 +148,10 @@ export default function Slips() {
                 <div className="muted xs">{new Date(s.created_at).toLocaleString('th-TH')}</div>
                 {(s.status === 'new' || s.status === 'review') && (
                   <div className="row" style={{ marginTop: 6 }}>
-                    <button className="xs primary" disabled={busy === s.id} onClick={() => act(s, 'verified', true)}>
-                      {busy === s.id ? <InlineSpinner /> : '✓'} ผ่าน + แจ้ง user
+                    <button className="xs primary" disabled={busy === s.id} onClick={() => act(s, 'verified')}>
+                      {busy === s.id ? <InlineSpinner /> : '✓'} ผ่าน
                     </button>
-                    <button className="xs danger" disabled={busy === s.id} onClick={() => act(s, 'rejected', true)}>✕ ไม่ผ่าน</button>
+                    <button className="xs danger" disabled={busy === s.id} onClick={() => act(s, 'rejected')}>✕ ไม่ผ่าน</button>
                   </div>
                 )}
                 {s.status !== 'new' && s.status !== 'review' && s.reviewed_at && (

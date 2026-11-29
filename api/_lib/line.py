@@ -207,32 +207,28 @@ async def reply(reply_token: str, messages: list):
         return 0, str(e)
 
 
+# ---------- ส่งแบบเสียโควต้า: ยกเลิกแล้ว ----------
+# ระบบนี้ส่งหา LINE ได้ทาง reply (ฟรี) เท่านั้น · แจ้งเตือนแอดมินย้ายไป Telegram (_lib/telegram.py)
+# คงฟังก์ชันไว้ให้คืน 410 เพื่อให้จุดเรียกรู้ว่า "ไม่ได้ส่ง" — ห้ามใส่การเรียก LINE กลับเข้ามา
+PAID_SEND_OFF = ("ยกเลิกการส่งข้อความแบบเสียโควต้าแล้ว (push/multicast/broadcast/narrowcast) "
+                 "— ตอบลูกค้าได้เฉพาะ reply หลังลูกค้าทักเข้ามา")
+
+
 async def push(to: str, messages: list, notification_disabled=False):
-    r = await _req("POST", "/v2/bot/message/push",
-                   json={"to": to, "messages": messages,
-                         "notificationDisabled": notification_disabled})
-    return r.status_code, r.text, r.headers.get("x-line-request-id")
+    return 410, PAID_SEND_OFF, None
+
 
 async def multicast(to: list[str], messages: list, notification_disabled=False):
-    r = await _req("POST", "/v2/bot/message/multicast",
-                   json={"to": to, "messages": messages,
-                         "notificationDisabled": notification_disabled})
-    return r.status_code, r.text, r.headers.get("x-line-request-id")
+    return 410, PAID_SEND_OFF, None
+
 
 async def broadcast(messages: list):
-    r = await _req("POST", "/v2/bot/message/broadcast", json={"messages": messages})
-    return r.status_code, r.text, r.headers.get("x-line-request-id")
+    return 410, PAID_SEND_OFF, None
+
 
 async def narrowcast(messages: list, recipient=None, filter_=None, limit=None):
-    body = {"messages": messages}
-    if recipient:
-        body["recipient"] = recipient
-    if filter_:
-        body["filter"] = filter_
-    if limit:
-        body["limit"] = limit
-    r = await _req("POST", "/v2/bot/message/narrowcast", json=body)
-    return r.status_code, r.text, r.headers.get("x-line-request-id")
+    return 410, PAID_SEND_OFF, None
+
 
 async def validate_messages(messages: list):
     r = await _req("POST", "/v2/bot/message/validate/push", json={"messages": messages})

@@ -189,136 +189,30 @@ async def msg_validate(req: Request, admin=Depends(current_admin)):
 @router.post("/api/message/test")
 async def msg_test(req: Request, admin=Depends(current_admin)):
     """ส่งข้อความหาตัวเอง (ผู้ที่ล็อกอินอยู่) เพื่อทดสอบก่อนส่งจริง"""
-    b = await req.json()
-    msgs = _normalize_messages(b.get("messages", []))
-    code, txt, rid = await line.push(admin["userId"], msgs)
-    if code != 200:
-        raise HTTPException(400, txt)
-    return {"ok": True, "requestId": rid, "to": admin["userId"]}
+    raise HTTPException(410, line.PAID_SEND_OFF)
 
 
 @router.post("/api/message/push")
 async def msg_push(req: Request, admin=Depends(current_admin)):
-    b = await req.json()
-    to = b.get("to")
-    nd = bool(b.get("notificationDisabled"))
-    msgs = _normalize_messages(b.get("messages", []))
-    kind, cnt = ("multicast", len(to)) if isinstance(to, list) and len(to) > 1 else ("push", 1)
-    bid, msgs = await _broadcast_begin(admin["userId"], kind, msgs, cnt)
-    if isinstance(to, list):
-        if len(to) == 1:
-            code, txt, rid = await line.push(to[0], msgs, nd)
-        else:
-            code, txt, rid = await line.multicast(to, msgs, nd)
-    else:
-        code, txt, rid = await line.push(to, msgs, nd)
-    status = "sent" if code == 200 else "failed"
-    await _broadcast_finish(bid, status=status, line_request_id=rid,
-                            error=None if status == "sent" else txt[:300])
-    if code != 200:
-        raise HTTPException(400, txt)
-    return {"ok": True, "requestId": rid, "sent": cnt}
+    raise HTTPException(410, line.PAID_SEND_OFF)
 
 
 @router.post("/api/message/bulk")
 async def msg_bulk(req: Request, admin=Depends(current_admin)):
     """ส่งหา userId จำนวนมากพร้อมกัน — แบ่ง batch ละ 500 ยิง multicast ขนานกัน
     body: { userIds: [...] | "…\\n…", messages, notificationDisabled }"""
-    b = await req.json()
-    raw = b.get("userIds", [])
-    if isinstance(raw, str):
-        raw = re.split(r"[\s,]+", raw)
-
-    seen, uids, invalid = set(), [], []
-    for u in raw:
-        u = str(u).strip()
-        if not u:
-            continue
-        if re.fullmatch(r"U[0-9a-f]{32}", u):
-            if u not in seen:
-                seen.add(u)
-                uids.append(u)
-        else:
-            invalid.append(u)
-    if not uids:
-        raise HTTPException(400, "ไม่มี userId ที่ถูกต้อง (ต้องเป็น U + 32 hex)")
-
-    msgs = _normalize_messages(b.get("messages", []))
-    nd = bool(b.get("notificationDisabled"))
-    chunks = [uids[i:i + 500] for i in range(0, len(uids), 500)]
-
-    bid, msgs = await _broadcast_begin(admin["userId"], "multicast", msgs, len(uids))
-    sem = asyncio.Semaphore(5)
-    res = {"total": len(uids), "sent": 0, "failed": 0, "batches": len(chunks),
-           "ok_batches": 0, "errors": [], "duplicate": len(raw) - len(uids) - len(invalid),
-           "invalid": invalid[:30], "invalid_count": len(invalid)}
-    last_rid = [None]
-
-    async def one(idx, ch):
-        async with sem:
-            code, txt, rid = await line.multicast(ch, msgs, nd)
-            if rid:
-                last_rid[0] = rid
-            if code == 200:
-                res["sent"] += len(ch)
-                res["ok_batches"] += 1
-            else:
-                res["failed"] += len(ch)
-                if len(res["errors"]) < 20:
-                    res["errors"].append({"batch": idx, "n": len(ch), "code": code, "msg": txt[:150]})
-
-    await asyncio.gather(*[one(i, c) for i, c in enumerate(chunks)])
-
-    status = "sent" if res["failed"] == 0 else ("partial" if res["sent"] else "failed")
-    await _broadcast_finish(bid, status="sent" if status == "sent" else "failed",
-                            line_request_id=last_rid[0],
-                            error=None if status == "sent" else f"{res['failed']} ล้มเหลว")
-    await supa.log_operation(admin["userId"], "message.bulk",
-                             {"total": len(uids), "batches": len(chunks)}, res, status)
-    return res
+    raise HTTPException(410, line.PAID_SEND_OFF)
 
 
 @router.post("/api/message/broadcast")
 async def msg_broadcast(req: Request, admin=Depends(current_admin)):
-    b = await req.json()
-    msgs = _normalize_messages(b.get("messages", []))
-    following = await supa.count("line_users", {"is_following": "eq.true"})
-    bid, msgs = await _broadcast_begin(admin["userId"], "broadcast", msgs, following)
-    code, txt, rid = await line.broadcast(msgs)
-    status = "sent" if code == 200 else "failed"
-    await _broadcast_finish(bid, status=status, line_request_id=rid,
-                            error=None if status == "sent" else txt[:300])
-    if code != 200:
-        raise HTTPException(400, txt)
-    return {"ok": True, "requestId": rid}
+    raise HTTPException(410, line.PAID_SEND_OFF)
 
 
 @router.post("/api/message/multicast-from-db")
 async def msg_multicast_db(req: Request, admin=Depends(current_admin)):
     """ส่งหา user ใน DB ตาม filter / segmentId / tag+menu"""
-    b = await req.json()
-    if b.get("segmentId"):
-        seg = await supa.select("segments", params={"id": f"eq.{b['segmentId']}", "select": "filter", "limit": "1"})
-        f = seg[0]["filter"] if seg else {}
-    elif b.get("filter"):
-        f = b["filter"]
-    else:
-        f = {"tag": b.get("tag"), "menu": b.get("menu")}
-    uids = await _uids_by_filter(f)
-    if not uids:
-        raise HTTPException(400, "ไม่มีปลายทาง")
-    msgs = _normalize_messages(b.get("messages", []))
-    bid, msgs = await _broadcast_begin(admin["userId"], "multicast", msgs, len(uids))
-    last_rid, sent, failed = None, 0, 0
-    for i in range(0, len(uids), 500):
-        code, txt, rid = await line.multicast(uids[i:i + 500], msgs)
-        last_rid = rid
-        if code == 200:
-            sent += len(uids[i:i + 500])
-        else:
-            failed += len(uids[i:i + 500])
-    await _broadcast_finish(bid, status="sent" if failed == 0 else "failed", line_request_id=last_rid)
-    return {"ok": failed == 0, "target": len(uids), "sent": sent, "failed": failed}
+    raise HTTPException(410, line.PAID_SEND_OFF)
 
 
 @router.get("/api/broadcasts")
@@ -394,6 +288,8 @@ async def list_scheduled(admin=Depends(current_admin)):
 async def create_scheduled(req: Request, admin=Depends(current_admin)):
     b = await req.json()
     kind = b.get("kind", "broadcast")
+    if kind == "broadcast":
+        raise HTTPException(410, line.PAID_SEND_OFF)
     payload = {}
     if kind == "broadcast":
         payload = {"messages": _normalize_messages(b.get("messages", []))}
@@ -514,20 +410,7 @@ async def delete_segment(sid: int, admin=Depends(current_admin)):
 # NARROWCAST (ส่งตาม demographic ของ LINE)
 @router.post("/api/message/narrowcast")
 async def msg_narrowcast(req: Request, admin=Depends(current_admin)):
-    b = await req.json()
-    msgs = _normalize_messages(b.get("messages", []))
-    demo = b.get("demographic")   # LINE filter object (age/gender/area/...)
-    recipient = b.get("recipient")  # audience / redelivery object
-    limit = b.get("limit")
-    filter_ = {"demographic": demo} if demo else None
-    bid, msgs = await _broadcast_begin(admin["userId"], "narrowcast", msgs, None)
-    code, txt, rid = await line.narrowcast(msgs, recipient=recipient, filter_=filter_, limit=limit)
-    status = "sent" if code in (200, 202) else "failed"
-    await _broadcast_finish(bid, status=status, line_request_id=rid,
-                            error=None if status == "sent" else txt[:300])
-    if code not in (200, 202):
-        raise HTTPException(400, txt)
-    return {"ok": True, "requestId": rid}
+    raise HTTPException(410, line.PAID_SEND_OFF)
 
 
 @router.get("/api/message/narrowcast/progress")

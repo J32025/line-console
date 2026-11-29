@@ -306,7 +306,7 @@ export default function Inbox() {
               </div>
 
               <div className="thread-compose">
-                <textarea rows={2} placeholder="พิมพ์ข้อความ… (push — กินโควตา)"
+                <textarea rows={2} placeholder="พิมพ์ข้อความ… (ส่งได้เฉพาะภายใน ~1 นาทีหลังลูกค้าทัก)"
                           value={text} onChange={(e) => setText(e.target.value)}
                           onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send() }} />
                 <button className="primary" onClick={send} disabled={busy}>
