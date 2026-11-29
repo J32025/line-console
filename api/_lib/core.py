@@ -3,7 +3,6 @@ routes อยู่ใน _lib/routers/*.py"""
 from _lib import line
 from _lib import supa
 from _lib.auth import current_admin
-from _lib import notices
 from _lib import telegram
 from _lib.config import ANTHROPIC_API_KEY
 from _lib.config import ANTHROPIC_MODEL
@@ -201,7 +200,7 @@ async def health(request: Request, deep: int = 0, test_gemini: int = 0, test_uid
     checks["schema"] = {}
     for tb in ("slips", "payment_accounts", "postback_actions", "app_settings",
                "richmenu_history", "registrations", "webhook_jobs", "tasks",
-               "contact_notes", "classes", "attendance", "kb_articles", "postback_clicks", "pending_notices"):
+               "contact_notes", "classes", "attendance", "kb_articles", "postback_clicks"):
         try:
             n = await supa.count(tb)
             checks["schema"][tb] = f"ok ({n} rows)"
@@ -894,7 +893,6 @@ async def _evaluate_slip(ocr, exp_course, slip_id) -> dict:
 async def _handle_slips(img_events: list):
     notify_all = bool(await _get_setting("slip_notify_all_images", True))
     image_ai = await _image_ai_on()
-    notices.bind(img_events)
     acked: set = set()   # ส่งข้อความ "ขอตรวจสอบ" ให้ user คนละ 1 ครั้งต่อ batch (ส่งหลายรูปพร้อมกันไม่ต้องตอบซ้ำหลายรอบ)
 
     for e in img_events:
@@ -1043,15 +1041,13 @@ async def _handle_slips(img_events: list):
                 await _mark_registration_paid(uid, exp_course)
             except Exception as ex:
                 print("slip_verified post error:", ex)
-        # ตรวจอัตโนมัติผ่าน -> รอแจ้งใน reply ครั้งถัดไป (ผลอื่นรอแอดมินตัดสินก่อน)
-        if status == "verified" and slip_id:
-            await _queue_slip_notice(slip_id, uid, "verified")
 
         # แจ้งแอดมิน
         prof = await line.get_profile(uid)
         name = (prof or {}).get("displayName") or uid[:10]
         emoji = {"verified": "✅", "rejected": "⛔", "review": "⚠️"}.get(status, "🧾")
-        detail = f"จาก: {name}\n" + (auto_note + "\n" if auto_note else "") + f"เปิดดู: {APP_URL}/slips"
+        detail = (f"จาก: {name}\n" + (auto_note + "\n" if auto_note else "")
+                  + f"เมนูลูกค้า: {'เปลี่ยนแล้ว' if menu_ok else 'ไม่ได้เปลี่ยน'}\nเปิดดู: {APP_URL}/slips")
         await alert_admin(f"{emoji} สลิป: {status}", detail, throttle_key=f"slip_{mid}")
 
 
@@ -1357,21 +1353,95 @@ async def _dev_commands_list(status: str) -> dict:
     return {"commands": rows}
 
 
-_SLIP_NOTICE_TEXT = {
-    "verified": "✅ ตรวจสอบสลิปเรียบร้อยแล้ว\n\nสถานะ: 🟢 โอนเงินเรียบร้อยแล้ว รอติวตามเวลาที่กำหนด\nขอบคุณครับ 🙏",
-    "rejected": "สลิปที่ส่งมายังตรวจสอบไม่ผ่าน รบกวนส่งใหม่หรือติดต่อแอดมินครับ 🙏",
-}
+async def _link_reg_course_menu(uid: str, slip_id, expected_course: str | None, actor: str) -> tuple[str, str | None]:
+    """สลิปไม่ผ่าน -> พากลับเมนูของหลักสูตรที่ลงทะเบียน (setting reg_richmenu_map) · ไม่แน่ใจข้อไหน = ไม่แตะเมนู
+    -> (ผล, หลักสูตร) ผล: course | member_menu | check_failed | paid | other_slip | no_registration | no_mapping | line <code>"""
+    member_ids = await _member_menu_ids()
+    if member_ids is None:
+        return "check_failed", None          # แยกสมาชิก/VIP ไม่ได้
+    if await _is_member_menu_user(uid):
+        return "member_menu", None
+    try:
+        regs = await supa.select("registrations", params={
+            "select": "course,paid", "line_user_id": f"eq.{uid}", "order": "created_at.desc"})
+        others = await supa.select("slips", params={
+            "select": "status", "line_user_id": f"eq.{uid}", "id": f"neq.{slip_id}",
+            "status": "in.(verified,new,review)"})
+        rmap = await _get_setting("reg_richmenu_map", None) or {}
+    except Exception as ex:  # noqa: BLE001
+        print("reject menu check error:", repr(ex)[:160])
+        return "check_failed", None
+    # สลิปที่ถูกปฏิเสธอาจเป็นรูปซ้ำ/รูปอื่น -> คนที่จ่ายแล้วหรือยังมีสลิปรอตรวจ ห้ามย้ายกลับ
+    if any(r.get("paid") for r in regs) or any(s.get("status") == "verified" for s in others):
+        return "paid", None
+    if others:
+        return "other_slip", None
+    if not regs:
+        return "no_registration", None
+    reg = next((r for r in regs if r.get("course") == expected_course), regs[0])
+    course = reg.get("course")
+    rid = rmap.get(course) if course else None
+    if not rid:
+        return "no_mapping", course
+    try:
+        old_map = await _fetch_current_menu_map([uid])
+    except Exception:  # noqa: BLE001
+        old_map = {}
+    try:
+        ok, code = await line.user_richmenu_link(uid, rid)
+    except Exception as ex:  # noqa: BLE001
+        ok, code = False, type(ex).__name__
+    if not ok:
+        return f"line {code}", course
+    try:
+        ts = NOW()
+        row = {"line_user_id": uid, "current_rich_menu_id": rid, "rich_menu_status": "assigned",
+               "rich_menu_checked_at": ts, "updated_at": ts}
+        await supa.upsert("line_users", [row], on_conflict="line_user_id")
+        await _log_richmenu_diffs(old_map, [row], "slip_rejected", actor)
+    except Exception as ex:  # noqa: BLE001
+        print("reject menu db write error:", ex)     # เมนูเปลี่ยนที่ LINE แล้ว
+    return "course", course
 
 
-async def _queue_slip_notice(slip_id, uid: str, status: str, actor: str = "system", text: str | None = None) -> str:
-    """เก็บผลสลิปไว้แจ้งลูกค้าใน reply ครั้งถัดไป"""
-    body = (text or _SLIP_NOTICE_TEXT[status])[:4900]
-    msg = {"type": "text", "text": body}
-    # ปุ่มใบเสร็จต้องอยู่ในตัวข้อความ (quick reply จะหายเมื่อไม่ใช่ข้อความสุดท้ายของชุด) · buttons รับ 160 ตัวอักษร
-    if status == "verified" and len(body) <= 160 and await _get_setting("send_receipt", True) is not False:
-        msg = {"type": "template", "altText": body, "template": {"type": "buttons", "text": body, "actions": [
-            {"type": "postback", "label": "📄 ดูใบเสร็จ", "data": _RECEIPT_POSTBACK, "displayText": "ขอดูใบเสร็จ"}]}}
-    return await notices.queue(uid, f"slip:{slip_id}", f"slip_{status}", msg, actor)
+async def _after_slip_decision(slip_id, row: dict, status: str, admin: dict) -> dict:
+    """แอดมินตัดสินสลิปแล้ว: ลูกค้าไม่ได้รับข้อความ — เปลี่ยน rich menu อย่างเดียว · แจ้งผลให้แอดมินทาง Telegram"""
+    uid = row.get("line_user_id")
+    menu, course = "unchanged", None
+    actor = admin.get("userId") or "admin"
+    if uid:
+        try:
+            if status == "verified":      # ผ่าน -> เมนูหลังส่งสลิป
+                r = await _link_slip_menu(uid, source="slip_admin", actor=actor)
+                menu = "changed" if r.get("ok") else r.get("reason") or "failed"
+            else:                         # ไม่ผ่าน -> กลับเมนูหลักสูตรที่ลงทะเบียน
+                menu, course = await _link_reg_course_menu(uid, slip_id, row.get("expected_course"), actor)
+        except Exception as ex:  # noqa: BLE001
+            print("slip menu error:", repr(ex)[:160])
+            menu = "failed"
+    name = (uid or "-")[:10]
+    try:
+        u = await supa.select("line_users", params={"select": "display_name", "line_user_id": f"eq.{uid}", "limit": "1"})
+        name = (u[0].get("display_name") if u else None) or name
+    except Exception as ex:  # noqa: BLE001
+        print("slip notify name error:", repr(ex)[:160])
+    menu_text = {"changed": "เปลี่ยนแล้ว ✅", "unchanged": "ไม่เปลี่ยน", "member_menu": "คงเมนูสมาชิก/VIP",
+                 "disabled": "ปิดการสลับเมนูอยู่",
+                 "course": f"กลับเป็นเมนูหลักสูตร {course} ✅",
+                 "paid": "ไม่เปลี่ยน (ลูกค้าจ่ายแล้ว/มีสลิปที่ผ่าน)",
+                 "other_slip": "ไม่เปลี่ยน (ยังมีสลิปอื่นรอตรวจ)",
+                 "no_registration": "ไม่เปลี่ยน ⚠️ ไม่พบการลงทะเบียน",
+                 "no_mapping": f"ไม่เปลี่ยน ⚠️ หลักสูตร {course or '-'} ยังไม่ได้ตั้งเมนู (หน้าผู้ดูแล)",
+                 "check_failed": "ไม่เปลี่ยน ⚠️ ตรวจเงื่อนไขไม่ได้"}.get(menu, f"เปลี่ยนไม่สำเร็จ ⚠️ ({menu})")
+    lines = [f"{'✅' if status == 'verified' else '⛔'} สลิป #{slip_id}: {'ผ่าน' if status == 'verified' else 'ไม่ผ่าน'}",
+             f"จาก: {name}"]
+    if row.get("expected_course"):
+        lines.append(f"หลักสูตร: {row['expected_course']}")
+    if row.get("amount") is not None:
+        lines.append(f"ยอด: {row['amount']} บาท")
+    lines += [f"เมนูลูกค้า: {menu_text}", f"ตรวจโดย: {admin.get('name') or '-'}", f"เปิดดู: {APP_URL}/slips"]
+    sent, _errors = await telegram.send("\n".join(lines))
+    return {"menu": menu, "telegram": bool(sent)}
 
 
 _RECEIPT_POSTBACK = "ACT_VIEW_RECEIPT"   # ปุ่ม quick reply "ดูใบเสร็จ" แนบกับข้อความยืนยันสลิป — กดแล้วตอบผ่าน reply token
@@ -3233,7 +3303,6 @@ async def _reply_or_push(uid: str, msgs: list) -> tuple[int, str, str | None]:
         tok = row[0].get("last_reply_token") if row else None
         at = row[0].get("last_reply_token_at") if row else None
         if tok and at and (dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(at)).total_seconds() < 60:
-            notices.bind_token(tok, uid)
             code, txt = await line.reply(tok, msgs)
             if code == 200:
                 await supa.update("line_users", {"last_reply_token": None}, {"line_user_id": f"eq.{uid}"})
@@ -3365,7 +3434,7 @@ BACKUP_TABLES = ("admins", "line_users", "auto_replies", "segments", "message_te
                  "rich_menus", "scheduled_jobs", "registrations", "slips", "payment_accounts",
                  "postback_actions", "automations", "app_settings", "liff_apps",
                  "tasks", "classes", "attendance", "contact_notes", "kb_articles",
-                 "richmenu_history", "follow_history", "pending_notices")
+                 "richmenu_history", "follow_history")
 
 
 async def _make_backup():

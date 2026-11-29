@@ -114,8 +114,15 @@ export default function Slips() {
     try {
       const r = await api.updateSlip(s.id, { status })
       const done = status === 'verified' ? 'ยืนยันแล้ว' : 'ปฏิเสธแล้ว'
-      if (r.notice === 'unavailable') t.err(`${done} แต่เก็บข้อความแจ้งลูกค้าไม่ได้ (ตรวจว่ารัน migration 0026 แล้ว)`)
-      else t.ok(`${done} · จะแจ้งลูกค้าเมื่อทักหรือกดปุ่มเข้ามาครั้งถัดไป`)
+      const menu = {
+        changed: 'เปลี่ยนเมนูลูกค้าแล้ว', course: 'กลับเป็นเมนูหลักสูตรที่ลงทะเบียนแล้ว', unchanged: 'ไม่เปลี่ยนเมนู',
+        member_menu: 'คงเมนูสมาชิก/VIP', disabled: 'ปิดการสลับเมนูอยู่',
+        paid: 'ไม่เปลี่ยนเมนู (จ่ายแล้ว/มีสลิปที่ผ่าน)', other_slip: 'ไม่เปลี่ยนเมนู (ยังมีสลิปอื่นรอตรวจ)',
+      }[r.menu]
+      const why = { no_registration: 'ไม่พบการลงทะเบียน', no_mapping: 'หลักสูตรนี้ยังไม่ได้ตั้งเมนูในหน้าผู้ดูแล', check_failed: 'ตรวจเงื่อนไขไม่ได้' }[r.menu]
+      if (r.menu && !menu) t.err(`${done} แต่เปลี่ยนเมนูลูกค้าไม่สำเร็จ (${why || r.menu})`)
+      else t.ok([done, menu].filter(Boolean).join(' · '))
+      if (r.telegram === false) t.err('ส่งแจ้งเตือน Telegram ไม่สำเร็จ')
       load()
     } catch (e) { t.err(e.message) } finally { setBusy(0) }
   }
@@ -148,12 +155,10 @@ export default function Slips() {
                 {s.ref && <div className="muted xs">ref: {s.ref}</div>}
                 {s.auto_note && <div className="xs" style={{ color: s.status === 'verified' ? 'var(--primary-d)' : 'var(--warn)' }}>{s.auto_note}</div>}
                 <div className="muted xs">{new Date(s.created_at).toLocaleString('th-TH')}</div>
-                {s.notice?.status === 'sent' && <div className="xs">✅ แจ้งลูกค้าแล้ว {new Date(s.notice.sent_at).toLocaleString('th-TH')}</div>}
-                {(s.notice?.status === 'pending' || s.notice?.status === 'sending') && <div className="xs" style={{ color: 'var(--warn)' }}>⏳ รอแจ้งลูกค้าเมื่อทักเข้ามา</div>}
                 {(s.status === 'new' || s.status === 'review') && (
                   <div className="row" style={{ marginTop: 6 }}>
                     <button className="xs primary" disabled={busy === s.id} onClick={() => act(s, 'verified')}>
-                      {busy === s.id ? <InlineSpinner /> : '✓'} ผ่าน
+                      {busy === s.id ? <InlineSpinner /> : '✓'} ผ่าน + เปลี่ยนเมนู
                     </button>
                     <button className="xs danger" disabled={busy === s.id} onClick={() => act(s, 'rejected')}>✕ ไม่ผ่าน</button>
                   </div>

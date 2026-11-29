@@ -1,5 +1,4 @@
 """routes กลุ่ม webhook — แยกจาก api/index.py"""
-from _lib import notices
 from _lib import line
 from _lib import supa
 from _lib.auth import current_admin
@@ -37,8 +36,6 @@ async def webhook(request: Request):
     events = data.get("events", [])
     # ข้าม event ที่ LINE ส่งซ้ำ (redelivery) — เราประมวลผลรอบแรกไปแล้ว
     events = [e for e in events if not e.get("deliveryContext", {}).get("isRedelivery")]
-    all_events = list(events)   # events ถูกกรองออกทีละขั้นด้านล่าง
-    notices.bind(all_events)
 
     # แสดง "กำลังพิมพ์…" ทันทีสำหรับ message/postback (ไม่ block)
     loading_uids = {e.get("source", {}).get("userId") for e in events
@@ -267,12 +264,6 @@ async def webhook(request: Request):
                 await asyncio.wait_for(_handle_gemini_replies(g_targets), timeout=28)
         except BaseException as e:  # noqa: BLE001
             print("gemini reply error:", repr(e))
-
-    # ---- ข้อความรอส่ง: คนที่ยังไม่มีใครตอบในรอบนี้ ใช้ reply token ที่ว่างอยู่ ----
-    try:
-        await asyncio.wait_for(notices.flush(all_events, line.reply), timeout=8)
-    except BaseException as e:  # noqa: BLE001
-        print("notice flush error:", repr(e))
 
     # ---- automation: trigger=follow ----
     if follow_uids:
