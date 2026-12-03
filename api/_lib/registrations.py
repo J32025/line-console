@@ -29,7 +29,7 @@ def _norm_course(raw: str) -> str | None:
     return code
 
 
-_REG_PRICES_DEFAULT = {"FC": 1499, "IC": 1999, "PC": 999}
+_REG_PRICES_DEFAULT = {"FC": 1799, "IC": 2299, "PC": 1299}
 
 
 def _course_base(course: str) -> str:
