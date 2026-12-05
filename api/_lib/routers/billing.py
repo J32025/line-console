@@ -11,8 +11,8 @@ import datetime as dt
 import re
 import time
 from fastapi import APIRouter
-from _lib.registrations import diff_fields, find_duplicate_groups, order_param
-from _lib.core import (NOW, _EASYSLIP_RESERVE, _RECEIPT_POSTBACK, _REG_COLS, _REG_PRICES_DEFAULT, _REREG_TAG, _STATUS_CMD, _broadcast_begin, _broadcast_finish, _clean_str, _client_ip, _course_base, _easyslip_remaining, _enroll_automations, _flag_nonfriend_registrants, _gather_dict, _get_setting, _is_member_menu_user, _json_obj, _mark_registration_paid, _mark_registrations_paid_by_ids, _norm_course, _normalize_messages, _oa_add_friend_url, _pay_account_for, _rate_limit_db, _reconcile_data, _reg_courses, _reg_payment_accounts_public, _reprocess_candidates, _reprocess_slips, _require_slip_tools_role, _retag_from_registrations, _set_rereg_flag, _triage_candidates, _triage_slips, _user_tags, _verify_member_token, alert_admin)
+from _lib.registrations import diff_fields, find_duplicate_groups, order_param, slip_revenue
+from _lib.core import (NOW, _EASYSLIP_RESERVE, _RECEIPT_POSTBACK, _REG_COLS, _REREG_TAG, _STATUS_CMD, _broadcast_begin, _broadcast_finish, _clean_str, _client_ip, _easyslip_remaining, _enroll_automations, _flag_nonfriend_registrants, _gather_dict, _get_setting, _is_member_menu_user, _json_obj, _mark_registration_paid, _mark_registrations_paid_by_ids, _norm_course, _normalize_messages, _oa_add_friend_url, _pay_account_for, _rate_limit_db, _reconcile_data, _reg_courses, _reg_payment_accounts_public, _reprocess_candidates, _reprocess_slips, _require_slip_tools_role, _retag_from_registrations, _set_rereg_flag, _triage_candidates, _triage_slips, _user_tags, _verify_member_token, alert_admin)
 
 router = APIRouter()
 
@@ -627,39 +627,16 @@ async def registrations_summary(admin=Depends(current_admin)):
         else:
             d["unpaid"] += 1
 
-    # ---- สรุปรายได้ตามหลักสูตรฐาน (FC/IC/PC ฯลฯ) — ราคาปรับได้ผ่าน setting reg_course_prices ----
-    prices = await _get_setting("reg_course_prices", None) or _REG_PRICES_DEFAULT
-    base_paid: dict[str, int] = {}
-    for r in rows:
-        if not r.get("paid"):
-            continue
-        base = _course_base(r.get("course") or "?")
-        base_paid[base] = base_paid.get(base, 0) + 1
-
-    rev_by_course, other = [], []
-    total_revenue = 0
-    for base, cnt in sorted(base_paid.items(), key=lambda x: -x[1]):
-        if base in prices:
-            price = prices[base]
-            revenue = cnt * price
-            total_revenue += revenue
-            rev_by_course.append({"course": base, "paid": cnt, "price": price, "revenue": revenue})
-        else:
-            other.append({"course": base, "paid": cnt})
+    slips = await supa.select_all("slips", params={
+        "select": "line_user_id,expected_course,amount,status", "status": "in.(verified,new,review)",
+        "order": "id.asc"})
 
     return {
         "total": len(rows),
         "paid": sum(1 for r in rows if r.get("paid")),
         "people": len({r["line_user_id"] for r in rows if r.get("line_user_id")}),
         "by_course": sorted(courses.values(), key=lambda x: -x["count"]),
-        "revenue": {
-            "prices": prices,
-            "by_course": rev_by_course,
-            "total_revenue": total_revenue,
-            "total_paid_counted": sum(c["paid"] for c in rev_by_course),
-            "other": other,
-            "other_paid": sum(o["paid"] for o in other),
-        },
+        "revenue": slip_revenue(slips, rows),
     }
 
 

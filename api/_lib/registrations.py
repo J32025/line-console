@@ -38,6 +38,55 @@ def _course_base(course: str) -> str:
     return (m.group(0).upper() if m else (course or "?"))
 
 
+# ---------------------------------------------------------------- รายได้จากสลิปจริง
+def slip_revenue(slips: list[dict], regs: list[dict]) -> dict:
+    """รายได้ = ผลรวมยอดบนสลิปที่ verified (ไม่คิดจากราคาตั้ง) · สลิป new/review นับแยกเป็นรอตรวจ
+    หลักสูตรเอาจากสลิปก่อน ถ้าไม่มีใช้ทะเบียนของคนนั้น (เฉพาะเมื่อมีหลักสูตรเดียว)"""
+    bases: dict[str, set] = {}
+    for r in regs:
+        if r.get("line_user_id") and r.get("course"):
+            bases.setdefault(r["line_user_id"], set()).add(_course_base(r["course"]))
+
+    rows: dict[str, dict] = {}
+    total = pending_total = 0.0
+    verified = no_amount = pending = 0
+    per_user: dict[str, int] = {}
+    for s in slips:
+        amt = float(s.get("amount") or 0)
+        if s.get("status") in ("new", "review"):
+            pending += 1
+            pending_total += amt
+            continue
+        if s.get("status") != "verified":
+            continue
+        verified += 1
+        uid = s.get("line_user_id")
+        per_user[uid] = per_user.get(uid, 0) + 1
+        if s.get("amount") is None:
+            no_amount += 1
+        total += amt
+        known = bases.get(uid) or set()
+        if s.get("expected_course"):
+            key = _course_base(s["expected_course"])
+        else:
+            key = next(iter(known)) if len(known) == 1 else "ไม่ระบุ"
+        g = rows.setdefault(key, {"course": key, "slips": 0, "revenue": 0.0})
+        g["slips"] += 1
+        g["revenue"] += amt
+
+    for g in rows.values():
+        g["revenue"] = round(g["revenue"], 2)
+    paid_users = {r["line_user_id"] for r in regs if r.get("paid") and r.get("line_user_id")}
+    return {
+        "total_revenue": round(total, 2), "slips": verified, "people": len(per_user),
+        "by_course": sorted(rows.values(), key=lambda x: -x["revenue"]),
+        "no_amount": no_amount,
+        "multi_slip_people": sum(1 for n in per_user.values() if n > 1),
+        "paid_without_slip": len(paid_users - set(per_user)),
+        "pending": pending, "pending_total": round(pending_total, 2),
+    }
+
+
 # ---------------------------------------------------------------- กระทบยอด
 async def _reconcile_data() -> dict:
     """กระทบยอด: ทะเบียน vs สลิปที่ยืนยัน vs สถานะจ่าย"""

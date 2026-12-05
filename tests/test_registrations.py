@@ -161,3 +161,27 @@ def test_reconcile_one_slip_counts_once(monkeypatch):
 def test_reconcile_unknown_price_is_zero(monkeypatch):
     out = run_reconcile(monkeypatch, regs=[reg(1, "Ua", course="VIP")], slips=[], accts=[])
     assert out["totals"]["expected_revenue"] == 0
+
+
+# ---------------------------------------------------------------- รายได้จากสลิปจริง
+def _s(uid, amount, course=None, status="verified"):
+    return {"line_user_id": uid, "amount": amount, "expected_course": course, "status": status}
+
+
+def test_slip_revenue_uses_slip_amounts_not_prices():
+    out = R.slip_revenue(
+        [_s("Ua", 999, "PC70"), _s("Ub", "1499.00", "FC70-1"), _s("Ux", 500), _s("Uc", 1999, "IC70", "review"),
+         _s("Ud", 1999, "IC70", "rejected")],
+        [reg(1, "Ua", course="PC70", paid=True), reg(2, "Ub", course="FC70", paid=True)])
+    assert out["total_revenue"] == 2998 and out["slips"] == 3 and out["people"] == 3
+    assert {r["course"]: r["revenue"] for r in out["by_course"]} == {"FC": 1499, "PC": 999, "ไม่ระบุ": 500}
+    assert out["pending"] == 1 and out["pending_total"] == 1999
+
+
+def test_slip_revenue_course_from_registration_and_warnings():
+    out = R.slip_revenue(
+        [_s("Ua", 1299), _s("Ua", None), _s("Ub", 100)],
+        [reg(1, "Ua", course="PC70"), reg(2, "Ub", course="FC70"), reg(3, "Ub", course="IC70"),
+         reg(4, "Uz", course="FC70", paid=True)])
+    assert {r["course"]: r["slips"] for r in out["by_course"]} == {"PC": 2, "ไม่ระบุ": 1}
+    assert out["no_amount"] == 1 and out["multi_slip_people"] == 1 and out["paid_without_slip"] == 1
