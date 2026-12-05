@@ -226,7 +226,7 @@
           '<div class="alert alert-info mb-0">' +
           '<div><i class="fa-solid fa-money-bill-wave"></i> ยอดที่ต้องชำระ: <b>' + (price != null ? Number(price).toLocaleString() + ' บาท' : 'ติดต่อแอดมิน') + '</b></div>' +
           (acc.bank || acc.account_no ? '<div class="mt-1"><i class="fa-solid fa-building-columns"></i> โอนเข้าบัญชี: <b>' + esc(acc.bank || '-') + ' ' + esc(acc.account_no || '') + '</b> (' + esc(acc.account_name || '-') + ')</div>' : '') +
-          '<div class="mt-1 text-muted small">เมื่อลงทะเบียนแล้ว ระบบจะส่งรายละเอียดนี้ให้ในแชท LINE อีกครั้ง — โอนเงินแล้วส่งสลิปเข้ามาในแชทได้เลย</div>' +
+          '<div class="mt-1 text-muted small">กรุณาจดยอดและเลขบัญชีนี้ไว้ โอนแล้วส่งสลิปในแชท LINE และพิมพ์ /ตรวจข้อมูล เพื่อดูสถานะ</div>' +
           '</div>');
         $box.show();
       }
@@ -252,7 +252,7 @@
 
       // ลงทะเบียนใหม่ (เคยลงไว้ตอนยังไม่เป็นเพื่อน): เติมข้อมูลเดิมให้ — สถานะชำระเงินเดิมยังอยู่ ไม่หาย
       if (res.needsRereg) {
-        $('#myForm').prepend('<div class="col-12"><div class="alert alert-info mb-3">🔁 <b>ลงทะเบียนใหม่</b> — เพิ่มเพื่อนเรียบร้อยแล้ว '
+        $('#myForm').prepend('<div class="col-12"><div class="alert alert-info mb-3">🔁 <b>ลงทะเบียนใหม่</b> '
           + 'กรุณาตรวจ/กรอกข้อมูลอีกครั้ง (สถานะการชำระเงินเดิมของคุณยังอยู่)</div></div>');
         var p = res.prefill || {};
         if (p.name) $('#name').val(p.name);

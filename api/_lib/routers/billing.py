@@ -12,7 +12,7 @@ import re
 import time
 from fastapi import APIRouter
 from _lib.registrations import diff_fields, find_duplicate_groups, order_param
-from _lib.core import (NOW, _EASYSLIP_RESERVE, _RECEIPT_POSTBACK, _REG_COLS, _REG_PRICES_DEFAULT, _REREG_TAG, _STATUS_CMD, _broadcast_begin, _broadcast_finish, _clean_str, _client_ip, _course_base, _easyslip_remaining, _enroll_automations, _flag_nonfriend_registrants, _gather_dict, _get_setting, _json_obj, _mark_registration_paid, _mark_registrations_paid_by_ids, _norm_course, _normalize_messages, _oa_add_friend_url, _pay_account_for, _rate_limit_db, _reconcile_data, _reg_courses, _reg_payment_accounts_public, _reprocess_candidates, _reprocess_slips, _require_slip_tools_role, _retag_from_registrations, _set_rereg_flag, _triage_candidates, _triage_slips, _user_tags, _verify_member_token, alert_admin)
+from _lib.core import (NOW, _EASYSLIP_RESERVE, _RECEIPT_POSTBACK, _REG_COLS, _REG_PRICES_DEFAULT, _REREG_TAG, _STATUS_CMD, _broadcast_begin, _broadcast_finish, _clean_str, _client_ip, _course_base, _easyslip_remaining, _enroll_automations, _flag_nonfriend_registrants, _gather_dict, _get_setting, _is_member_menu_user, _json_obj, _mark_registration_paid, _mark_registrations_paid_by_ids, _norm_course, _normalize_messages, _oa_add_friend_url, _pay_account_for, _rate_limit_db, _reconcile_data, _reg_courses, _reg_payment_accounts_public, _reprocess_candidates, _reprocess_slips, _require_slip_tools_role, _retag_from_registrations, _set_rereg_flag, _triage_candidates, _triage_slips, _user_tags, _verify_member_token, alert_admin)
 
 router = APIRouter()
 
@@ -276,12 +276,14 @@ async def public_reg_submit(req: Request):
     try:
         rmap = await _get_setting("reg_richmenu_map", None) or {}
         target_rid = rmap.get(course)
-        if target_rid:
+        # คนที่จ่ายแล้ว / ถือเมนูสมาชิก (VIP) ลงทะเบียนใหม่ ห้ามย้ายกลับไปเมนูหลักสูตร
+        keep_menu = bool(rereg_row and rereg_row.get("paid"))
+        if target_rid and not keep_menu and not await _is_member_menu_user(u["userId"]):
             await line.user_richmenu_link(u["userId"], target_rid)
     except Exception as e:
         print("reg-submit richmenu switch error:", e)
 
-    await alert_admin("📝 ลงทะเบียนใหม่ (LIFF)" if not rereg_row else "🔁 ลงทะเบียนใหม่ (เพิ่มเพื่อนแล้ว)",
+    await alert_admin("📝 ลงทะเบียนใหม่ (LIFF)" if not rereg_row else "🔁 ลงทะเบียนใหม่ (อัปเดตข้อมูลเดิม)",
                       f"{name}\nหลักสูตร {course} · {b.get('org') or '-'}\nโทร {tel}",
                       throttle_key=f"reg_{u['userId']}_{course}")
 
@@ -743,6 +745,71 @@ async def registration_update(rid: int, req: Request, admin=Depends(current_admi
                 await supa.update("line_users", {"tags": sorted(cur | {"จ่ายแล้ว"}), "updated_at": NOW()},
                                   {"line_user_id": f"eq.{r[0]['line_user_id']}"})
     return {"ok": True}
+
+
+def _require_reg_admin(admin):
+    if admin.get("role") not in ("owner", "admin"):
+        raise HTTPException(403, "ต้องเป็น owner/admin")
+
+
+async def _reg_or_404(rid: int) -> dict:
+    rows = await supa.select("registrations", params={"id": f"eq.{rid}", "select": "*", "limit": "1"})
+    if not rows:
+        raise HTTPException(404, "ไม่พบ")
+    return rows[0]
+
+
+@router.post("/api/registrations/{rid}/rereg")
+async def registration_rereg(rid: int, req: Request, admin=Depends(current_admin)):
+    """เปิด/ยกเลิกสิทธิ์ "ลงทะเบียนใหม่" (tag ใน line_users) — ไม่ลบแถว ไม่แตะสถานะชำระเงิน/อนุมัติ"""
+    _require_reg_admin(admin)
+    on = (await req.json()).get("on") is not False
+    reg = await _reg_or_404(rid)
+    uid = reg.get("line_user_id")
+    if not uid:
+        raise HTTPException(400, "ทะเบียนนี้ไม่มี userId ของ LINE จึงให้ลงทะเบียนใหม่ไม่ได้")
+    was = _REREG_TAG in (await _user_tags(uid) or [])
+    await _set_rereg_flag(uid, on)
+    if was != on:
+        await supa.log_operation(
+            admin.get("name") or admin.get("userId"), "registration.rereg",
+            {"id": rid, "line_user_id": uid, "name": reg.get("name")},
+            {"changes": {"rereg": {"from": was, "to": on}}})
+    return {"ok": True, "rereg": on}
+
+
+@router.delete("/api/registrations/{rid}")
+async def registration_delete(rid: int, admin=Depends(current_admin)):
+    """ลบแถวทะเบียน 1 แถว — เก็บสำเนาทั้งแถวไว้ใน operations ก่อนลบ · ไม่ลบสลิป/แชท · ไม่แตะ rich menu"""
+    _require_reg_admin(admin)
+    reg = await _reg_or_404(rid)
+    uid = reg.get("line_user_id")
+    # บันทึกสำเนาก่อนลบด้วย insert ตรง ๆ (ไม่ใช้ log_operation ที่กลืน error) — เก็บสำเนาไม่ได้ = ไม่ลบ
+    await supa.insert("operations", {
+        "actor": admin.get("name") or admin.get("userId"), "action": "registration.delete",
+        "params": {"id": rid, "line_user_id": uid, "name": reg.get("name")},
+        "result": {"deleted": reg}, "status": "ok"})
+    await supa.delete("registrations", {"id": f"eq.{rid}"})
+
+    tags_cleaned = True
+    if uid:
+        try:
+            rest = await supa.select("registrations", params={"line_user_id": f"eq.{uid}", "select": "course,paid"})
+            cur = await _user_tags(uid)
+            if cur is not None:
+                drop = {reg.get("course")} - {r.get("course") for r in rest}
+                if reg.get("paid") and not any(r.get("paid") for r in rest):
+                    drop.add("จ่ายแล้ว")
+                if not rest:
+                    drop |= {"ลงทะเบียน", _REREG_TAG}
+                new = set(cur) - drop
+                if new != set(cur):
+                    await supa.update("line_users", {"tags": sorted(new), "updated_at": NOW()},
+                                      {"line_user_id": f"eq.{uid}"})
+        except Exception as e:
+            print("registration delete tag cleanup error:", e)
+            tags_cleaned = False
+    return {"ok": True, "tags_cleaned": tags_cleaned}
 
 
 @router.post("/api/registrations/message")

@@ -154,3 +154,82 @@ def test_duplicates_endpoint_does_not_flag_multi_course_single_account(env):
     db.regs[3]["tel"] = "081-111-1111"      # Ub ใช้เบอร์เดียวกับ Ua -> ซ้ำ, และ FC70 ซ้ำข้ามบัญชี = conflict
     g = c.get("/api/registrations/duplicates").json()
     assert g["total"] == 1 and g["groups"][0]["conflict"] is True
+
+
+@pytest.fixture
+def admin_env(env, monkeypatch):
+    c, db = env
+    db.tags = {"Ua": {"ลงทะเบียน", "FC70", "IC70", "VIP"}, "Ub": {"ลงทะเบียน", "FC70", "จ่ายแล้ว"}}
+    db.fail_insert = False
+    c.app.dependency_overrides[current_admin] = lambda: {"userId": "Uadmin", "name": "แอดมิน", "role": "admin"}
+
+    async def insert(table, row, **kw):
+        if db.fail_insert:
+            raise RuntimeError("insert failed")
+        db.ops.append(dict(row, id=len(db.ops) + 1))
+
+    async def delete(table, params):
+        del db.regs[int(db._eq(params["id"]))]
+
+    async def update(table, patch, filt):
+        db.tags[db._eq(filt["line_user_id"])] = set(patch["tags"])
+
+    async def user_tags(uid):
+        return sorted(db.tags[uid]) if uid in db.tags else None
+
+    async def set_flag(uid, on):
+        db.tags[uid] = (db.tags[uid] | {billing._REREG_TAG}) if on else (db.tags[uid] - {billing._REREG_TAG})
+
+    monkeypatch.setattr(supa, "insert", insert)
+    monkeypatch.setattr(supa, "delete", delete)
+    monkeypatch.setattr(supa, "update", update)
+    monkeypatch.setattr(billing, "_user_tags", user_tags)
+    monkeypatch.setattr(billing, "_set_rereg_flag", set_flag)
+    return c, db
+
+
+def test_delete_keeps_copy_and_other_course_tags(admin_env):
+    c, db = admin_env
+    assert c.delete("/api/registrations/1").status_code == 200
+    assert 1 not in db.regs and 2 in db.regs
+    assert db.tags["Ua"] == {"ลงทะเบียน", "IC70", "VIP"}
+    assert db.ops[0]["action"] == "registration.delete" and db.ops[0]["result"]["deleted"]["tel"] == "0811111111"
+
+
+def test_delete_last_registration_removes_registration_tags(admin_env):
+    c, db = admin_env
+    db.regs[3]["paid"] = True
+    db.tags["Ub"].add(billing._REREG_TAG)
+    assert c.delete("/api/registrations/3").status_code == 200
+    assert db.tags["Ub"] == set()
+
+
+def test_delete_aborts_when_copy_cannot_be_saved(admin_env):
+    c, db = admin_env
+    db.fail_insert = True
+    with pytest.raises(RuntimeError):
+        c.delete("/api/registrations/1")
+    assert 1 in db.regs
+
+
+def test_delete_and_rereg_need_admin_role(admin_env):
+    c, db = admin_env
+    c.app.dependency_overrides[current_admin] = lambda: {"userId": "Ux", "role": "viewer"}
+    assert c.delete("/api/registrations/1").status_code == 403
+    assert c.post("/api/registrations/1/rereg", json={"on": True}).status_code == 403
+    assert 1 in db.regs and billing._REREG_TAG not in db.tags["Ua"]
+
+
+def test_delete_missing_404(admin_env):
+    c, db = admin_env
+    assert c.delete("/api/registrations/99").status_code == 404 and db.ops == []
+
+
+def test_rereg_on_off_is_audited_and_keeps_row(admin_env):
+    c, db = admin_env
+    before = dict(db.regs[3])
+    assert c.post("/api/registrations/3/rereg", json={"on": True}).json()["rereg"] is True
+    assert billing._REREG_TAG in db.tags["Ub"] and db.regs[3] == before
+    assert c.post("/api/registrations/3/rereg", json={"on": False}).status_code == 200
+    assert billing._REREG_TAG not in db.tags["Ub"]
+    assert [o["action"] for o in db.ops] == ["registration.rereg"] * 2

@@ -257,7 +257,7 @@ export default function Registrations() {
   )
 }
 
-const FIELD_LABEL = { name: 'ชื่อ', tel: 'เบอร์', email: 'อีเมล', org: 'สังกัด', job: 'ตำแหน่ง', course: 'หลักสูตร', course_raw: 'หลักสูตร (ที่กรอก)', paid: 'จ่ายเงิน', approved: 'อนุมัติ', note: 'โน้ต' }
+const FIELD_LABEL = { name: 'ชื่อ', tel: 'เบอร์', email: 'อีเมล', org: 'สังกัด', job: 'ตำแหน่ง', course: 'หลักสูตร', course_raw: 'หลักสูตร (ที่กรอก)', paid: 'จ่ายเงิน', approved: 'อนุมัติ', note: 'โน้ต', rereg: 'ให้ลงทะเบียนใหม่' }
 const fmtVal = (v) => (v === true ? 'ใช่' : v === false ? 'ไม่' : v == null || v === '' ? '(ว่าง)' : String(v))
 
 function SortTh({ k, sort, setSort, children }) {
@@ -365,6 +365,36 @@ function RegDetail({ id, onClose, onSaved }) {
     } catch (e) { t.err(e.message) } finally { setSaving(false) }
   }
 
+  const rereg = !!d?.user?.tags?.includes('ต้องลงทะเบียนใหม่')
+  const toggleRereg = async () => {
+    if (!rereg) {
+      const paidNote = d.registration.paid || d.other_registrations?.some((o) => o.paid)
+        ? '\n\nคนนี้จ่ายเงินแล้ว: สถานะจ่ายเงินยังอยู่ และจะเปลี่ยนหลักสูตรเองไม่ได้ (ถ้าต้องเปลี่ยน ใช้ "แก้ไขข้อมูล")' : ''
+      if (!confirm(`ให้ "${d.registration.name || 'คนนี้'}" ลงทะเบียนใหม่?\n\nข้อมูลเดิมยังอยู่จนกว่าจะส่งฟอร์มใหม่ ระบบไม่ส่งข้อความแจ้ง ต้องแจ้งให้เปิดลิงก์ลงทะเบียนเอง${paidNote}`)) return
+    }
+    setSaving(true)
+    try {
+      await api.setRegistrationRereg(id, !rereg)
+      await reload()
+      t.ok(rereg ? 'ยกเลิกการให้ลงทะเบียนใหม่แล้ว' : 'เปิดให้ลงทะเบียนใหม่แล้ว'); loadHist()
+    } catch (e) { t.err(e.message) } finally { setSaving(false) }
+  }
+  const remove = async () => {
+    const r = d.registration
+    const warn = [
+      r.paid && '⚠ รายการนี้จ่ายเงินแล้ว — ลบแล้วสถานะจ่ายเงินหายไปด้วย (ถ้าแค่ต้องการให้กรอกใหม่ ใช้ "ให้ลงทะเบียนใหม่")',
+      d.slips?.some((s) => s.status === 'verified') && '⚠ คนนี้มีสลิปที่ยืนยันแล้วในระบบ',
+    ].filter(Boolean).join('\n')
+    if (!confirm(`ลบทะเบียน "${r.name || r.line_user_id}" หลักสูตร ${r.course || '?'}?\n\n${warn ? warn + '\n\n' : ''}สลิป ประวัติแชท และ rich menu ไม่ถูกลบ/เปลี่ยน`)) return
+    setSaving(true)
+    try {
+      const res = await api.deleteRegistration(id)
+      if (res.tags_cleaned === false) t.err('ลบแล้ว แต่ถอด tag ไม่สำเร็จ — ตรวจ tag ที่หน้าผู้ใช้')
+      else t.ok('ลบทะเบียนแล้ว')
+      onSaved(); onClose()
+    } catch (e) { t.err(e.message); setSaving(false) }
+  }
+
   return (
     <div className="modal-bg" onClick={onClose}>
       <div className="modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
@@ -410,6 +440,16 @@ function RegDetail({ id, onClose, onSaved }) {
               <button className={d.registration.approved ? 'sm primary' : 'sm'} onClick={() => save({ approved: !d.registration.approved })}>
                 {d.registration.approved ? '✓ อนุมัติ' : 'อนุมัติ'}
               </button>
+            </div>
+
+            <div className="row wrap" style={{ margin: '8px 0', gap: 6 }}>
+              {d.registration.line_user_id && (
+                <button className="sm" disabled={saving} onClick={toggleRereg}>
+                  {rereg ? 'ยกเลิกให้ลงทะเบียนใหม่' : '🔁 ให้ลงทะเบียนใหม่'}
+                </button>
+              )}
+              <button className="sm" style={{ color: 'var(--danger)' }} disabled={saving} onClick={remove}>🗑 ลบทะเบียน</button>
+              {rereg && <span className="chip">รอลงทะเบียนใหม่</span>}
             </div>
 
             <label className="sm">โน้ต</label>
