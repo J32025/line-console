@@ -26,6 +26,27 @@ async function req(method, path, body) {
   }
 }
 
+// ดาวน์โหลดไฟล์ (ต้องแนบ token จึงใช้ <a href> ตรง ๆ ไม่ได้)
+async function download(path, fallbackName) {
+  emitNet(1)
+  try {
+    const res = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${getIdToken() || ''}` } })
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`
+      try { msg = (await res.json()).detail || msg } catch { /* ไม่ใช่ JSON */ }
+      throw new Error(msg)
+    }
+    const m = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(await res.blob())
+    a.download = m ? m[1] : fallbackName
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+  } finally {
+    emitNet(-1)
+  }
+}
+
 export const api = {
   get: (p) => req('GET', p),
   post: (p, b) => req('POST', p, b),
@@ -105,6 +126,7 @@ export const api = {
 
   registrations: (qs = {}) => req('GET', '/registrations?' + new URLSearchParams(qs)),
   registrationsSummary: () => req('GET', '/registrations/summary'),
+  exportRegistrations: (qs = {}) => download('/registrations/export?' + new URLSearchParams(qs), 'registrations'),
   registration: (id) => req('GET', `/registrations/${id}`),
   registrationHistory: (id) => req('GET', `/registrations/${id}/history`),
   registrationDuplicates: () => req('GET', '/registrations/duplicates'),

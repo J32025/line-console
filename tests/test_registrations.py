@@ -185,3 +185,22 @@ def test_slip_revenue_course_from_registration_and_warnings():
          reg(4, "Uz", course="FC70", paid=True)])
     assert {r["course"]: r["slips"] for r in out["by_course"]} == {"PC": 2, "ไม่ระบุ": 1}
     assert out["no_amount"] == 1 and out["multi_slip_people"] == 1 and out["paid_without_slip"] == 1
+
+
+# ---------------------------------------------------------------- ส่งออก CSV / Excel
+def test_export_csv_bom_thai_and_formula_guard():
+    body = R.build_csv([{"name": "สมชาย", "tel": "0811111111", "org": "=HYPERLINK(\"x\")", "paid": True,
+                         "created_at": "2026-11-01T03:04:05+00:00", "course": "FC70"}]).decode("utf-8")
+    assert body.startswith("\ufeff") and "ชื่อ-สกุล" in body.splitlines()[0]
+    line = body.splitlines()[1]
+    assert line.startswith("สมชาย,0811111111,") and "'=HYPERLINK" in line and "ใช่" in line and "2026-11-01 03:04:05" in line
+
+
+def test_export_xlsx_is_valid_zip_and_keeps_leading_zero():
+    import io
+    import zipfile
+    raw = R.build_xlsx([{"name": "A & B <x>", "tel": "0811111111"}])
+    z = zipfile.ZipFile(io.BytesIO(raw))
+    assert z.testzip() is None and "xl/worksheets/sheet1.xml" in z.namelist()
+    sheet = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
+    assert "0811111111" in sheet and "A &amp; B &lt;x&gt;" in sheet and "ชื่อ-สกุล" in sheet

@@ -7,7 +7,11 @@
 - order_param: แปลงชื่อคอลัมน์ที่ผู้ใช้เลือกเรียงเป็นพารามิเตอร์ order ของ PostgREST (whitelist)
 ห้าม import จาก core.py (core import ไฟล์นี้ — จะวนกัน)
 """
+import csv
+import io
 import re
+import zipfile
+from xml.sax.saxutils import escape as _xml_escape
 
 from _lib import supa
 
@@ -285,3 +289,73 @@ def find_duplicate_groups(regs: list[dict]) -> list[dict]:
         })
     out.sort(key=lambda g: (-len(g["members"]), g["members"][0]["line_user_id"]))
     return out
+
+
+# ---------------------------------------------------------------- ส่งออกรายชื่อ (CSV / Excel)
+EXPORT_COLS = [("name", "ชื่อ-สกุล"), ("tel", "เบอร์โทร"), ("email", "อีเมล"), ("org", "สังกัด"), ("job", "ตำแหน่ง"),
+               ("course", "หลักสูตร"), ("course_raw", "หลักสูตร (ที่กรอก)"), ("paid", "จ่ายแล้ว"), ("approved", "อนุมัติ"),
+               ("note", "โน้ต"), ("line_user_id", "LINE userId"), ("created_at", "ลงทะเบียนเมื่อ")]
+
+
+def _export_cell(key: str, v) -> str:
+    """ค่าเซลล์เป็นข้อความล้วน · กัน formula injection (ค่าที่ขึ้นต้น = + - @ จะถูก Excel รันเป็นสูตร)"""
+    if key in ("paid", "approved"):
+        return "ใช่" if v else ""
+    if v is None:
+        return ""
+    t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(v))
+    if key == "created_at":
+        return t[:19].replace("T", " ")
+    return "'" + t if t[:1] in ("=", "+", "-", "@", "\t", "\r") else t
+
+
+def export_rows(regs: list[dict]) -> list[list[str]]:
+    return [[_export_cell(k, r.get(k)) for k, _ in EXPORT_COLS] for r in regs]
+
+
+def build_csv(regs: list[dict]) -> bytes:
+    """UTF-8 มี BOM เพื่อให้ Excel อ่านภาษาไทยถูก"""
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow([h for _, h in EXPORT_COLS])
+    w.writerows(export_rows(regs))
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+def _col_letter(i: int) -> str:
+    s = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+def build_xlsx(regs: list[dict], sheet: str = "ผู้ลงทะเบียน") -> bytes:
+    """สร้างไฟล์ .xlsx แบบมินิมอลด้วย zipfile (ไม่พึ่งไลบรารีเพิ่ม) · ทุกเซลล์เป็นข้อความ เบอร์ 0 นำหน้าจึงไม่หาย"""
+    rows = [[h for _, h in EXPORT_COLS]] + export_rows(regs)
+    xml_rows = []
+    for ri, row in enumerate(rows, 1):
+        cells = "".join(
+            f'<c r="{_col_letter(ci)}{ri}" t="inlineStr"{" s=\"1\"" if ri == 1 else ""}><is><t xml:space="preserve">{_xml_escape(v)}</t></is></c>'
+            for ci, v in enumerate(row))
+        xml_rows.append(f'<row r="{ri}">{cells}</row>')
+    widths = "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>'
+                     for i, w in enumerate([24, 14, 26, 30, 20, 11, 18, 9, 9, 24, 36, 20], 1))
+    sheet_xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                 '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                 '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+                 f'<cols>{widths}</cols><sheetData>{"".join(xml_rows)}</sheetData></worksheet>')
+    files = {
+        "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
+        "_rels/.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="{_xml_escape(sheet)}" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
+        "xl/styles.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="49" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
+        "xl/worksheets/sheet1.xml": sheet_xml,
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return out.getvalue()

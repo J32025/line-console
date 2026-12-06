@@ -35,6 +35,18 @@ export default function Registrations() {
   useEffect(() => { load(0) }, [f.course, f.paid, sort]) // eslint-disable-line
   useEffect(() => { if (view === 'reconcile' && !rec) loadRec() }, [view]) // eslint-disable-line
 
+  const doExport = async (format) => {
+    setBusy('export')
+    try {
+      const qs = { format }
+      if (sort.key) { qs.sort = sort.key; qs.dir = sort.dir }
+      if (f.course) qs.course = f.course
+      if (f.paid) qs.paid = f.paid
+      if (f.q.trim()) qs.q = f.q.trim()
+      await api.exportRegistrations(qs)
+      t.ok(`ส่งออก ${format === 'xlsx' ? 'Excel' : 'CSV'} แล้ว (ตามตัวกรองที่เลือก ${nf(total)} รายการ)`)
+    } catch (e) { t.err(e.message) } finally { setBusy('') }
+  }
   const doImport = async () => {
     setBusy('import')
     try {
@@ -128,6 +140,9 @@ export default function Registrations() {
                      onChange={(e) => setF({ ...f, q: e.target.value })}
                      onKeyDown={(e) => e.key === 'Enter' && load(0)} style={{ minWidth: 200 }} />
               <button className="sm" onClick={() => load(0)}>ค้นหา</button>
+              <button className="sm" disabled={busy === 'export'} onClick={() => doExport('xlsx')}
+                      title="ส่งออกตามตัวกรองที่เลือกอยู่ (ไม่ใช่เฉพาะหน้านี้)">{busy === 'export' && <InlineSpinner />}⬇ นำรายชื่อออก Excel</button>
+              <button className="sm" disabled={busy === 'export'} onClick={() => doExport('csv')}>⬇ CSV</button>
               <button className="sm" onClick={() => setMsg({ text: '' })}>✉️ ส่งข้อความกลุ่มนี้ ({total})</button>
             </div>
           </section>

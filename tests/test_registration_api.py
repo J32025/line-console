@@ -233,3 +233,15 @@ def test_rereg_on_off_is_audited_and_keeps_row(admin_env):
     assert c.post("/api/registrations/3/rereg", json={"on": False}).status_code == 200
     assert billing._REREG_TAG not in db.tags["Ub"]
     assert [o["action"] for o in db.ops] == ["registration.rereg"] * 2
+
+
+def test_export_endpoint_filters_audits_and_needs_role(admin_env):
+    c, db = admin_env
+    r = c.get("/api/registrations/export?format=csv&course=FC70")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    assert "attachment" in r.headers["content-disposition"] and r.content.startswith(b"\xef\xbb\xbf")
+    assert [o["action"] for o in db.ops] == ["registration.export"]
+    assert c.get("/api/registrations/export").headers["content-type"].startswith("application/vnd.openxmlformats")
+    assert c.get("/api/registrations/export?format=pdf").status_code == 400
+    c.app.dependency_overrides[current_admin] = lambda: {"userId": "Ux", "role": "viewer"}
+    assert c.get("/api/registrations/export").status_code == 403

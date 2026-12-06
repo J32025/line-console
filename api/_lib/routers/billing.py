@@ -11,7 +11,7 @@ import datetime as dt
 import re
 import time
 from fastapi import APIRouter
-from _lib.registrations import diff_fields, find_duplicate_groups, order_param, slip_revenue
+from _lib.registrations import EXPORT_COLS, build_csv, build_xlsx, diff_fields, find_duplicate_groups, order_param, slip_revenue
 from _lib.core import (NOW, _EASYSLIP_RESERVE, _RECEIPT_POSTBACK, _REG_COLS, _REREG_TAG, _STATUS_CMD, _broadcast_begin, _broadcast_finish, _clean_str, _client_ip, _easyslip_remaining, _enroll_automations, _flag_nonfriend_registrants, _gather_dict, _get_setting, _is_member_menu_user, _json_obj, _mark_registration_paid, _mark_registrations_paid_by_ids, _norm_course, _normalize_messages, _oa_add_friend_url, _pay_account_for, _rate_limit_db, _reconcile_data, _reg_courses, _reg_payment_accounts_public, _reprocess_candidates, _reprocess_slips, _require_slip_tools_role, _retag_from_registrations, _set_rereg_flag, _triage_candidates, _triage_slips, _user_tags, _verify_member_token, alert_admin)
 
 router = APIRouter()
@@ -427,6 +427,33 @@ async def registrations_list(admin=Depends(current_admin), course: str = "", pai
     cnt_params = {k: v for k, v in params.items() if k in ("course", "paid", "or")}
     total = await supa.count("registrations", cnt_params)
     return {"registrations": rows, "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/api/registrations/export")
+async def registrations_export(admin=Depends(current_admin), format: str = "xlsx", course: str = "",
+                               paid: str = "", q: str = "", sort: str = "", dir: str = ""):
+    """ส่งออกรายชื่อตามตัวกรองเดียวกับหน้ารายการ เป็น Excel (.xlsx) หรือ CSV — มีข้อมูลส่วนบุคคล จึงเฉพาะ owner/admin และบันทึกประวัติ"""
+    _require_reg_admin(admin)
+    if format not in ("xlsx", "csv"):
+        raise HTTPException(400, "format ต้องเป็น xlsx หรือ csv")
+    params = {"select": ",".join(k for k, _ in EXPORT_COLS), "order": order_param(sort, dir)}
+    if course:
+        params["course"] = f"eq.{course}"
+    if paid in ("true", "false"):
+        params["paid"] = f"eq.{paid}"
+    if q:
+        params["or"] = f"(name.ilike.*{q}*,tel.ilike.*{q}*,email.ilike.*{q}*,org.ilike.*{q}*,line_user_id.ilike.*{q}*)"
+    rows = await supa.select_all("registrations", params=params)
+    await supa.log_operation(admin.get("name") or admin.get("userId"), "registration.export",
+                             {"format": format, "course": course, "paid": paid, "q": q}, {"rows": len(rows)})
+    from fastapi.responses import Response
+    stamp = dt.date.today().isoformat()
+    if format == "csv":
+        body, mime = build_csv(rows), "text/csv; charset=utf-8"
+    else:
+        body, mime = build_xlsx(rows), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(body, media_type=mime, headers={
+        "Content-Disposition": f'attachment; filename="registrations-{stamp}.{format}"'})
 
 
 # TASKS (งาน / ติดตาม)
