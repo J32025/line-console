@@ -141,3 +141,53 @@ def test_pipeline_works_without_any_rules_and_can_be_disabled(monkeypatch, db):
 def test_pipeline_never_answers_in_groups(monkeypatch, db):
     _got, sent, _a = _run_pipeline(monkeypatch, db, "โอนแล้วค่ะ", [], source_type="group")
     assert not sent
+
+
+
+# ---------------------------------------------------------------- คนที่จ่ายแล้ว ไม่ได้รับเรื่องโอน/ราคาซ้ำ
+PAY_RULE = {"id": 3, "trigger": "text", "match_type": "contains", "keywords": ["ค่าติว"],
+            "messages": [{"type": "text", "text": "ค่าติว 1,299 บาท โอนเข้าบัญชี 080-0-1"}]}
+FB_PAY = {"id": 4, "trigger": "fallback", "messages": [{"type": "text", "text": "สนใจสมัคร โอนแล้วส่งสลิปได้เลย"}]}
+
+
+def _paid(db):
+    db["registrations"] = [{"course": "FC70", "course_raw": "FC70", "paid": True, "class_id": None}]
+
+
+def test_paid_user_gets_no_price_or_bank(db):
+    _paid(db)
+    m = ask("ค่าติวเท่าไหร่คะ")["message"]
+    assert "เรียบร้อยแล้ว" in m["text"] and "080-0-1" not in m["text"] and "1,499" not in m["text"]
+    assert not any("course_info" in str(i) or "ลงทะเบียน" in i["action"]["label"] for i in m["quickReply"]["items"])
+
+
+def test_paid_user_skips_payment_rule_and_payment_fallback(monkeypatch, db):
+    _paid(db)
+    _g, sent, _a = _run_pipeline(monkeypatch, db, "ค่าติวเท่าไหร่คะ", [PAY_RULE])
+    assert "080-0-1" not in sent[0][0]["text"] and "เรียบร้อยแล้ว" in sent[0][0]["text"]
+    got, sent, _a = _run_pipeline(monkeypatch, db, "ขอบคุณครับ", [FB_PAY])
+    assert got == set() and not sent
+
+
+def test_paid_by_verified_slip_only(monkeypatch, db):
+    db["slips"] = [{"status": "verified"}]
+    _g, sent, _a = _run_pipeline(monkeypatch, db, "ค่าติวเท่าไหร่คะ", [PAY_RULE])
+    assert "080-0-1" not in sent[0][0]["text"]
+
+
+def test_unpaid_user_still_gets_payment_rule(monkeypatch, db):
+    _g, sent, _a = _run_pipeline(monkeypatch, db, "ค่าติวเท่าไหร่คะ", [PAY_RULE])
+    assert sent[0][0]["text"] == PAY_RULE["messages"][0]["text"]
+
+
+def test_paid_user_still_gets_non_payment_rule(monkeypatch, db):
+    _paid(db)
+    rule = {"id": 5, "trigger": "text", "match_type": "contains", "keywords": ["สวัสดี"],
+            "messages": [{"type": "text", "text": "สวัสดีครับ"}]}
+    _g, sent, _a = _run_pipeline(monkeypatch, db, "สวัสดี", [rule])
+    assert sent[0][0]["text"] == "สวัสดีครับ"
+
+
+def test_rule_is_payment_detects_flex():
+    flex = {"messages": [{"type": "flex", "altText": "หลักสูตร", "contents": {"body": {"text": "1,799 บาท"}}}]}
+    assert core._rule_is_payment(flex) and not core._rule_is_payment({"messages": [{"type": "text", "text": "สวัสดี"}]})

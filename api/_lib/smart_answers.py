@@ -10,7 +10,7 @@ import datetime as dt
 import re
 
 from _lib import line, supa
-from _lib.core import (NOW, _attach_course_qr, _course_prefix, _course_quick_reply, _get_setting, _is_member_menu_user, _is_urgent,
+from _lib.core import (NOW, _user_paid, _attach_course_qr, _course_prefix, _course_quick_reply, _get_setting, _is_member_menu_user, _is_urgent,
                        _pay_account_for, _pay_lines, _status_check_text, _thai_date, alert_admin)
 
 SETTING_KEY = "smart_answers"
@@ -86,6 +86,12 @@ def _ask_admin(topic: str) -> str:
 
 
 async def _sec_price(uid, regs, cfg):
+    if cfg.get("_paid"):   # จ่ายแล้ว/มีสิทธิ์แล้ว -> ไม่ส่งราคาและบัญชีโอนซ้ำ
+        done = [r for r in regs if r.get("paid")]
+        name = (done[0].get("course_raw") or done[0].get("course")) if done else None
+        return ((f"คุณชำระค่าลงทะเบียนหลักสูตร {name} เรียบร้อยแล้วครับ ✅" if name
+                 else "ระบบยืนยันการชำระเงิน/สิทธิ์ของคุณแล้วครับ ✅")
+                + " ไม่ต้องโอนเพิ่มครับ\nตรวจสถานะได้ทุกเมื่อด้วยการพิมพ์ /ตรวจข้อมูล"), None
     accts = await supa.select("payment_accounts", params={"select": "*", "active": "eq.true", "order": "id.asc"})
     unpaid = None if cfg.get("_member") else next((r for r in regs if not r.get("paid")), None)
     if unpaid:   # ลงทะเบียนแล้วยังไม่จ่าย -> ยอดและบัญชีของหลักสูตรตัวเอง
@@ -192,17 +198,17 @@ _HANDLERS = {"price": _sec_price, "start": _sec_start, "deadline": _sec_deadline
              "access": _ans_access, "contact": _ans_contact, "urgent": _ans_urgent}
 
 
-async def _quick_reply(intents: list[str]) -> dict:
+async def _quick_reply(intents: list[str], paid: bool = False) -> dict:
     extra = []
     if "status" not in intents:
         extra.append({"type": "action", "action": {"type": "message", "label": "🔎 ตรวจสถานะ", "text": "/ตรวจข้อมูล"}})
     if not {"contact", "urgent"} & set(intents):
         extra.append({"type": "action", "action": {"type": "message", "label": "🙋 ติดต่อแอดมิน", "text": "ติดต่อแอดมิน"}})
-    url = await _get_setting("reg_liff_url", None)
+    url = None if paid else await _get_setting("reg_liff_url", None)
     if url:
         extra.append({"type": "action", "action": {"type": "uri", "label": "📝 ลงทะเบียน", "uri": str(url)}})
     # ปุ่มหลักสูตรเฉพาะเรื่องที่เกี่ยวกับการเลือกหลักสูตร (ปิดได้ด้วย course_quick_reply เหมือนเดิม)
-    if set(intents) & set(INFO):
+    if set(intents) & set(INFO) and not paid:
         qr = await _course_quick_reply()
         if qr:
             extra = qr["items"][: 13 - len(extra)] + extra
@@ -216,7 +222,9 @@ async def compose(uid: str, text: str, cfg: dict | None = None) -> dict | None:
         return None
     cfg = cfg or await config()
     regs = await _regs(uid)
-    cfg = {**cfg, "_member": await _is_member_menu_user(uid)}
+    member = await _is_member_menu_user(uid)
+    paid = member or any(r.get("paid") for r in regs) or await _user_paid(uid)
+    cfg = {**cfg, "_member": member, "_paid": paid}
     sections, reasons = [], []
     for k in intents:
         body, reason = await _HANDLERS[k](uid, regs, cfg)
@@ -225,12 +233,13 @@ async def compose(uid: str, text: str, cfg: dict | None = None) -> dict | None:
             reasons.append(reason)
     msg = {"type": "text", "text": "\n\n".join(sections)[:4900]}
     try:
-        qr = await _quick_reply(intents)
+        qr = await _quick_reply(intents, paid)
         if qr["items"]:
             msg["quickReply"] = qr
     except Exception as ex:  # noqa: BLE001
         print("smart quick reply error:", ex)
-        msg = (await _attach_course_qr([msg]))[0]
+        if not paid:
+            msg = (await _attach_course_qr([msg]))[0]
     return {"intents": intents, "message": msg, "escalate": " · ".join(reasons) or None}
 
 

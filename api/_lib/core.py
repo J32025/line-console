@@ -1585,11 +1585,49 @@ def _personalize(messages: list, name: str) -> list:
     return out
 
 
-async def _reply_rule(reply_token: str, rule: dict, name: str | None = None):
+# เนื้อหาเรื่องจ่ายเงิน/โอน/ราคา — คนที่จ่ายแล้วไม่ควรได้รับซ้ำ
+_PAY_CONTENT_RE = re.compile(
+    r"เลข(ที่)?บัญชี|ชื่อบัญชี|โอน|ชำระ|ค่าลงทะเบียน|ค่าสมัคร|ค่าติว|ค่าเรียน|พร้อมเพย์|promptpay|ราคา|"
+    r"\d[\d,]*(\.\d+)?\s*(บาท|฿)|ส่ง\s*สลิป", re.I)
+
+
+def _rule_is_payment(rule: dict) -> bool:
+    """กฎนี้ตอบเรื่องจ่ายเงินไหม (ดูจากข้อความที่กฎจะส่ง รวม Flex/altText)"""
+    try:
+        blob = json.dumps(rule.get("messages") or [], ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        return False
+    return bool(_PAY_CONTENT_RE.search(blob))
+
+
+async def _user_paid(uid: str) -> bool:
+    """จ่ายแล้วหรือมีสิทธิ์แล้ว: ทะเบียน mark จ่าย / สลิปยืนยันแล้ว / tag จ่ายแล้ว / ถือเมนูสมาชิก (VIP)
+    เช็คไม่ได้ = ถือว่ายังไม่จ่าย (ตอบตามกฎเดิม)"""
+    if not uid:
+        return False
+    try:
+        regs = await supa.select("registrations", params={
+            "select": "paid", "line_user_id": f"eq.{uid}", "paid": "eq.true", "limit": "1"})
+        if any(r.get("paid") for r in regs):
+            return True
+        slips = await supa.select("slips", params={
+            "select": "status", "line_user_id": f"eq.{uid}", "status": "eq.verified", "limit": "1"})
+        if any(s.get("status") == "verified" for s in slips):
+            return True
+        u = await supa.select("line_users", params={"select": "tags", "line_user_id": f"eq.{uid}", "limit": "1"})
+        if u and "จ่ายแล้ว" in (u[0].get("tags") or []):
+            return True
+    except Exception as ex:  # noqa: BLE001
+        print("paid check error:", repr(ex)[:160])
+        return False
+    return await _is_member_menu_user(uid)
+
+
+async def _reply_rule(reply_token: str, rule: dict, name: str | None = None, course_qr: bool = True):
     msgs = rule["messages"][:5]
     if name is not None and _has_placeholder(msgs):
         msgs = _personalize(msgs, name)
-    if rule.get("trigger") in ("text", "fallback"):
+    if course_qr and rule.get("trigger") in ("text", "fallback"):
         msgs = await _attach_course_qr(msgs)   # ผู้ใช้สอบถามเข้ามา -> แนบปุ่มดูรายละเอียดหลักสูตร
     code, _ = await line.reply(reply_token, msgs)
     if code == 200:
@@ -2431,6 +2469,12 @@ async def _handle_auto_replies(events: list, gemini_uids: set = frozenset()) -> 
                     continue
 
             rule = _pick_rule(e, rules)
+            # คนที่จ่ายแล้ว: ไม่ตอบกฎที่เป็นเรื่องโอน/ราคา/บัญชี และไม่แนบปุ่มหลักสูตร (ราคา) — ให้ระบบอัจฉริยะตอบตามสถานะจริงแทน
+            paid_user = False
+            if rule and rule.get("trigger") in ("text", "fallback"):
+                paid_user = await _user_paid(uid)
+                if paid_user and _rule_is_payment(rule):
+                    rule = None
             # ---- ตอบอัตโนมัติอัจฉริยะ: หลังกฎคีย์เวิร์ดของเจ้าของ แต่ก่อน fallback/AI ----
             if (e["type"] == "message" and e.get("message", {}).get("type") == "text"
                     and (not rule or rule.get("trigger") == "fallback")):
@@ -2452,7 +2496,7 @@ async def _handle_auto_replies(events: list, gemini_uids: set = frozenset()) -> 
             if rule.get("trigger") == "fallback" and uid in gemini_uids:
                 continue
             nm = await name_of(uid) if _has_placeholder(rule["messages"]) else None
-            if await _reply_rule(e["replyToken"], rule, nm):
+            if await _reply_rule(e["replyToken"], rule, nm, course_qr=not paid_user):
                 replied_uids.add(uid)
                 for m in rule["messages"][:5]:
                     out_msgs.append({"line_user_id": uid, "direction": "out", "by": "auto",
