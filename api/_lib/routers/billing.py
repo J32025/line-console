@@ -11,7 +11,7 @@ import datetime as dt
 import re
 import time
 from fastapi import APIRouter
-from _lib.registrations import EXPORT_COLS, build_csv, build_xlsx, diff_fields, find_duplicate_groups, order_param, slip_revenue
+from _lib.registrations import EXPORT_COLS, SLIP_COLS, SLIP_WIDTHS, slip_summary_rows, build_csv, build_xlsx, diff_fields, find_duplicate_groups, order_param, slip_revenue
 from _lib.core import (NOW, _EASYSLIP_RESERVE, _RECEIPT_POSTBACK, _REG_COLS, _REREG_TAG, _STATUS_CMD, _broadcast_begin, _broadcast_finish, _clean_str, _client_ip, _easyslip_remaining, _enroll_automations, _flag_nonfriend_registrants, _gather_dict, _get_setting, _is_member_menu_user, _json_obj, _mark_registration_paid, _mark_registrations_paid_by_ids, _norm_course, _normalize_messages, _oa_add_friend_url, _pay_account_for, _rate_limit_db, _reconcile_data, _reg_courses, _reg_payment_accounts_public, _reprocess_candidates, _reprocess_slips, _require_slip_tools_role, _retag_from_registrations, _set_rereg_flag, _triage_candidates, _triage_slips, _user_tags, _verify_member_token, alert_admin)
 
 router = APIRouter()
@@ -66,6 +66,52 @@ async def registrations_retag(admin=Depends(current_admin)):
     res = await _retag_from_registrations()
     await supa.log_operation(admin["userId"], "registrations.retag", None, res)
     return {"ok": True, **res}
+
+
+async def _slip_summary() -> list[dict]:
+    slips = await supa.select_all("slips", params={
+        "select": "id,line_user_id,status,amount,bank,ref,slip_date,expected_course,auto_note,note,media_url,"
+                  "reviewed_at,created_at", "order": "id.asc"})
+    users = await supa.select_all("line_users", params={
+        "select": "line_user_id,display_name,current_rich_menu_id,rich_menu_checked_at,is_following",
+        "order": "line_user_id.asc"})
+    regs = await supa.select_all("registrations", params={
+        "select": "line_user_id,name,tel,org,course,paid", "order": "created_at.desc,id.desc"})
+    names: dict[str, str] = {}
+    try:   # ชื่อที่เก็บไว้ก่อน แล้วทับด้วยรายการสดจาก LINE
+        for m in await supa.select("rich_menus", params={"select": "rich_menu_id,name"}):
+            names[m["rich_menu_id"]] = m.get("name")
+        for m in await line.richmenu_list():
+            names[m["richMenuId"]] = m.get("name")
+    except Exception as ex:  # noqa: BLE001 — อ่านชื่อเมนูไม่ได้ก็ยังแสดงรหัสเมนู
+        print("slip summary menu names error:", repr(ex)[:160])
+    return slip_summary_rows(slips, users, regs, names)
+
+
+@router.get("/api/slips/summary")
+async def slips_summary_detail(admin=Depends(current_admin)):
+    return {"rows": await _slip_summary()}
+
+
+@router.post("/api/slips/summary/export")
+async def slips_summary_export(req: Request, admin=Depends(current_admin)):
+    """ส่งออกเฉพาะแถวที่หน้าเว็บกรองอยู่ (ตามลำดับที่ส่งมา) — มีข้อมูลส่วนบุคคล จึงเฉพาะ owner/admin และบันทึกประวัติ"""
+    _require_reg_admin(admin)
+    b = await req.json()
+    fmt, ids = b.get("format") or "xlsx", b.get("ids")
+    if fmt not in ("xlsx", "csv") or not isinstance(ids, list):
+        raise HTTPException(400, "ต้องระบุ format (xlsx/csv) และ ids")
+    by_id = {r["id"]: r for r in await _slip_summary()}
+    rows = [by_id[i] for i in ids if isinstance(i, int) and i in by_id]
+    await supa.log_operation(admin.get("name") or admin.get("userId"), "slips.export", {"format": fmt}, {"rows": len(rows)})
+    from fastapi.responses import Response
+    if fmt == "csv":
+        body, mime = build_csv(rows, SLIP_COLS), "text/csv; charset=utf-8"
+    else:
+        body = build_xlsx(rows, "สรุปสลิป", SLIP_COLS, SLIP_WIDTHS)
+        mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(body, media_type=mime, headers={
+        "Content-Disposition": f'attachment; filename="slips-{dt.date.today().isoformat()}.{fmt}"'})
 
 
 # SLIPS (สลิปโอนเงิน) + SETTINGS

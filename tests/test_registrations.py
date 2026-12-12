@@ -193,7 +193,7 @@ def test_export_csv_bom_thai_and_formula_guard():
                          "created_at": "2026-11-01T03:04:05+00:00", "course": "FC70"}]).decode("utf-8")
     assert body.startswith("\ufeff") and "ชื่อ-สกุล" in body.splitlines()[0]
     line = body.splitlines()[1]
-    assert line.startswith("สมชาย,0811111111,") and "'=HYPERLINK" in line and "ใช่" in line and "2026-11-01 03:04:05" in line
+    assert line.startswith("สมชาย,0811111111,") and "'=HYPERLINK" in line and "ใช่" in line and "2026-11-01 10:04:05" in line
 
 
 def test_export_xlsx_is_valid_zip_and_keeps_leading_zero():
@@ -204,3 +204,17 @@ def test_export_xlsx_is_valid_zip_and_keeps_leading_zero():
     assert z.testzip() is None and "xl/worksheets/sheet1.xml" in z.namelist()
     sheet = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
     assert "0811111111" in sheet and "A &amp; B &lt;x&gt;" in sheet and "ชื่อ-สกุล" in sheet
+
+
+def test_slip_summary_rows_join_person_menu_and_thai_time():
+    slips = [{"id": 1, "line_user_id": "Ua", "status": "verified", "amount": 1299, "created_at": "2026-12-01T18:30:00+00:00"},
+             {"id": 2, "line_user_id": "Ub", "status": "review", "created_at": "2026-12-03T01:00:00+00:00"}]
+    rows = R.slip_summary_rows(
+        slips, [{"line_user_id": "Ua", "display_name": "A", "current_rich_menu_id": "rm1", "is_following": True}],
+        [reg(1, "Ua", course="PC70", paid=True, name="สมชาย", tel="0811111111")], {"rm1": "PRETEST_70"})
+    assert [r["id"] for r in rows] == [2, 1]
+    a = rows[1]
+    assert a["sent_at"] == "2026-12-02 01:30:00" and a["menu"] == "PRETEST_70" and a["paid_th"] == "ใช่"
+    assert a["name"] == "สมชาย" and a["courses"] == "PC70" and a["user_slips"] == 1
+    assert rows[0]["menu"] == "ไม่มีเมนูเฉพาะ" and rows[0]["paid_th"] == "ไม่มีทะเบียน"
+    assert R.build_xlsx(rows, "สรุป", R.SLIP_COLS, R.SLIP_WIDTHS)[:2] == b"PK" and len(R.SLIP_COLS) == len(R.SLIP_WIDTHS)

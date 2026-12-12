@@ -27,10 +27,14 @@ async function req(method, path, body) {
 }
 
 // ดาวน์โหลดไฟล์ (ต้องแนบ token จึงใช้ <a href> ตรง ๆ ไม่ได้)
-async function download(path, fallbackName) {
+async function download(path, fallbackName, body) {
   emitNet(1)
   try {
-    const res = await fetch(`/api${path}`, { headers: { Authorization: `Bearer ${getIdToken() || ''}` } })
+    const res = await fetch(`/api${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${getIdToken() || ''}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    })
     if (!res.ok) {
       let msg = `HTTP ${res.status}`
       try { msg = (await res.json()).detail || msg } catch { /* ไม่ใช่ JSON */ }
@@ -158,6 +162,8 @@ export const api = {
   delTask: (id) => req('DELETE', `/tasks/${id}`),
   messageRegistrations: (payload) => req('POST', '/registrations/message', payload),
 
+  slipSummary: () => req('GET', '/slips/summary'),
+  exportSlipSummary: (format, ids) => download('/slips/summary/export', `slips.${format}`, { format, ids }),
   slips: (status = '') => req('GET', '/slips' + (status ? `?status=${status}` : '')),
   updateSlip: (id, payload) => req('POST', `/slips/${id}`, payload),
   slipsMaintenance: () => req('GET', '/slips/maintenance'),

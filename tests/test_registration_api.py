@@ -245,3 +245,26 @@ def test_export_endpoint_filters_audits_and_needs_role(admin_env):
     assert c.get("/api/registrations/export?format=pdf").status_code == 400
     c.app.dependency_overrides[current_admin] = lambda: {"userId": "Ux", "role": "viewer"}
     assert c.get("/api/registrations/export").status_code == 403
+
+
+def test_slip_summary_and_export(admin_env, monkeypatch):
+    c, db = admin_env
+    slips = [{"id": 7, "line_user_id": "Ua", "status": "verified", "amount": 1299, "created_at": "2026-12-01T00:00:00+00:00"}]
+
+    async def select_all(table, params=None, **kw):
+        return {"slips": slips, "line_users": [], "registrations": list(db.regs.values())}[table]
+
+    async def select(table, params=None, **kw):
+        return []
+
+    async def menus():
+        return []
+    monkeypatch.setattr(supa, "select_all", select_all)
+    monkeypatch.setattr(supa, "select", select)
+    monkeypatch.setattr(billing.line, "richmenu_list", menus)
+    assert c.get("/api/slips/summary").json()["rows"][0]["name"] == "สมชาย"
+    r = c.post("/api/slips/summary/export", json={"format": "csv", "ids": [7, 999]})
+    assert r.status_code == 200 and len(r.content.decode("utf-8").strip().splitlines()) == 2
+    assert db.ops[-1]["action"] == "slips.export"
+    c.app.dependency_overrides[current_admin] = lambda: {"userId": "Ux", "role": "viewer"}
+    assert c.post("/api/slips/summary/export", json={"format": "csv", "ids": [7]}).status_code == 403

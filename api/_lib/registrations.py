@@ -8,6 +8,7 @@
 ห้าม import จาก core.py (core import ไฟล์นี้ — จะวนกัน)
 """
 import csv
+import datetime as dt
 import io
 import re
 import zipfile
@@ -297,6 +298,22 @@ EXPORT_COLS = [("name", "ชื่อ-สกุล"), ("tel", "เบอร์�
                ("note", "โน้ต"), ("line_user_id", "LINE userId"), ("created_at", "ลงทะเบียนเมื่อ")]
 
 
+_TH_TZ = dt.timezone(dt.timedelta(hours=7))
+
+
+def th_time(v) -> str:
+    """เวลา ISO จากฐานข้อมูล (UTC) -> 'YYYY-MM-DD HH:MM:SS' เวลาไทย"""
+    if not v:
+        return ""
+    try:
+        t = dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except ValueError:
+        return str(v)[:19].replace("T", " ")
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return t.astimezone(_TH_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _export_cell(key: str, v) -> str:
     """ค่าเซลล์เป็นข้อความล้วน · กัน formula injection (ค่าที่ขึ้นต้น = + - @ จะถูก Excel รันเป็นสูตร)"""
     if key in ("paid", "approved"):
@@ -305,20 +322,20 @@ def _export_cell(key: str, v) -> str:
         return ""
     t = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(v))
     if key == "created_at":
-        return t[:19].replace("T", " ")
+        return th_time(t)
     return "'" + t if t[:1] in ("=", "+", "-", "@", "\t", "\r") else t
 
 
-def export_rows(regs: list[dict]) -> list[list[str]]:
-    return [[_export_cell(k, r.get(k)) for k, _ in EXPORT_COLS] for r in regs]
+def export_rows(regs: list[dict], cols=EXPORT_COLS) -> list[list[str]]:
+    return [[_export_cell(k, r.get(k)) for k, _ in cols] for r in regs]
 
 
-def build_csv(regs: list[dict]) -> bytes:
+def build_csv(regs: list[dict], cols=EXPORT_COLS) -> bytes:
     """UTF-8 มี BOM เพื่อให้ Excel อ่านภาษาไทยถูก"""
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\r\n")
-    w.writerow([h for _, h in EXPORT_COLS])
-    w.writerows(export_rows(regs))
+    w.writerow([h for _, h in cols])
+    w.writerows(export_rows(regs, cols))
     return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
 
@@ -331,9 +348,9 @@ def _col_letter(i: int) -> str:
     return s
 
 
-def build_xlsx(regs: list[dict], sheet: str = "ผู้ลงทะเบียน") -> bytes:
+def build_xlsx(regs: list[dict], sheet: str = "ผู้ลงทะเบียน", cols=EXPORT_COLS, col_widths=None) -> bytes:
     """สร้างไฟล์ .xlsx แบบมินิมอลด้วย zipfile (ไม่พึ่งไลบรารีเพิ่ม) · ทุกเซลล์เป็นข้อความ เบอร์ 0 นำหน้าจึงไม่หาย"""
-    rows = [[h for _, h in EXPORT_COLS]] + export_rows(regs)
+    rows = [[h for _, h in cols]] + export_rows(regs, cols)
     xml_rows = []
     for ri, row in enumerate(rows, 1):
         cells = "".join(
@@ -341,7 +358,7 @@ def build_xlsx(regs: list[dict], sheet: str = "ผู้ลงทะเบีย
             for ci, v in enumerate(row))
         xml_rows.append(f'<row r="{ri}">{cells}</row>')
     widths = "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>'
-                     for i, w in enumerate([24, 14, 26, 30, 20, 11, 18, 9, 9, 24, 36, 20], 1))
+                     for i, w in enumerate(col_widths or [24, 14, 26, 30, 20, 11, 18, 9, 9, 24, 36, 20], 1))
     sheet_xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                  '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
                  '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
@@ -359,3 +376,51 @@ def build_xlsx(regs: list[dict], sheet: str = "ผู้ลงทะเบีย
         for name, data in files.items():
             z.writestr(name, data)
     return out.getvalue()
+
+
+# ---------------------------------------------------------------- สรุปสลิปแบบละเอียด
+SLIP_STATUS_TH = {"new": "ใหม่", "review": "ต้องตรวจเอง", "verified": "ผ่าน", "rejected": "ไม่ผ่าน"}
+SLIP_COLS = [("sent_at", "ส่งสลิปเมื่อ"), ("slip_date", "วันโอนบนสลิป"), ("name", "ชื่อ (ทะเบียน)"),
+             ("line_name", "ชื่อ LINE"), ("tel", "เบอร์โทร"), ("org", "สังกัด"), ("courses", "หลักสูตรที่ลงทะเบียน"),
+             ("course", "หลักสูตรบนสลิป"), ("amount", "ยอด"), ("bank", "ธนาคาร"), ("status_th", "สถานะสลิป"),
+             ("paid_th", "ทะเบียนจ่ายแล้ว"), ("menu", "Rich Menu ตอนนี้"), ("menu_checked_at", "เช็กเมนูเมื่อ"),
+             ("following_th", "ติดตามอยู่"), ("user_slips", "จำนวนสลิปของคนนี้"), ("ref", "เลขอ้างอิง"),
+             ("auto_note", "หมายเหตุระบบ"), ("note", "หมายเหตุแอดมิน"), ("reviewed_at", "ตรวจเมื่อ"),
+             ("line_user_id", "LINE userId")]
+SLIP_WIDTHS = [20, 18, 24, 22, 14, 24, 14, 12, 10, 14, 14, 10, 22, 20, 10, 8, 26, 34, 24, 20, 36]
+
+
+def slip_summary_rows(slips: list[dict], users: list[dict], regs: list[dict], menu_names: dict) -> list[dict]:
+    """หนึ่งแถวต่อหนึ่งสลิป พร้อมข้อมูลคนโอน ทะเบียน และเมนูที่ถืออยู่ (ใหม่สุดก่อน)"""
+    umap = {u["line_user_id"]: u for u in users}
+    rmap: dict[str, list] = {}
+    for r in regs:
+        rmap.setdefault(r.get("line_user_id"), []).append(r)
+    count: dict[str, int] = {}
+    for s in slips:
+        count[s.get("line_user_id")] = count.get(s.get("line_user_id"), 0) + 1
+
+    out = []
+    for s in sorted(slips, key=lambda x: (str(x.get("created_at") or ""), x.get("id") or 0), reverse=True):
+        uid = s.get("line_user_id")
+        u, mine = umap.get(uid) or {}, rmap.get(uid) or []
+        rid = u.get("current_rich_menu_id")
+        following = u.get("is_following")
+        out.append({
+            "id": s.get("id"), "line_user_id": uid, "sent_at": th_time(s.get("created_at")),
+            "slip_date": s.get("slip_date"), "amount": s.get("amount"), "bank": s.get("bank"), "ref": s.get("ref"),
+            "status": s.get("status"), "status_th": SLIP_STATUS_TH.get(s.get("status"), s.get("status")),
+            "course": s.get("expected_course"), "auto_note": s.get("auto_note"), "note": s.get("note"),
+            "reviewed_at": th_time(s.get("reviewed_at")), "media_url": s.get("media_url"),
+            "name": next((r["name"] for r in mine if r.get("name")), None),
+            "tel": next((r["tel"] for r in mine if r.get("tel")), None),
+            "org": next((r["org"] for r in mine if r.get("org")), None),
+            "courses": ", ".join(sorted({r["course"] for r in mine if r.get("course")})),
+            "paid_th": ("ใช่" if any(r.get("paid") for r in mine) else "ยัง") if mine else "ไม่มีทะเบียน",
+            "line_name": u.get("display_name"),
+            "menu": (menu_names.get(rid) or rid) if rid else "ไม่มีเมนูเฉพาะ",
+            "menu_checked_at": th_time(u.get("rich_menu_checked_at")),
+            "following_th": "ใช่" if following else ("ไม่" if following is False else ""),
+            "user_slips": count.get(uid, 0),
+        })
+    return out

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api.js'
 import { SkeletonCards, InlineSpinner, useToast } from '../lib/ui.jsx'
+import SlipSummary from '../components/SlipSummary.jsx'
 
 const TABS = [['new', 'ใหม่'], ['review', 'ต้องตรวจเอง'], ['verified', 'ผ่าน'], ['rejected', 'ไม่ผ่าน'], ['', 'ทั้งหมด']]
 
@@ -104,6 +105,7 @@ export default function Slips() {
   const [newCount, setNewCount] = useState(0)
   const [zoom, setZoom] = useState(null)
   const [busy, setBusy] = useState(0)
+  const [view, setView] = useState('check')   // check | summary
 
   const load = () => api.slips(tab).then((d) => { setList(d.slips); setNewCount(d.new_count) }).catch((e) => t.err(e.message))
   useEffect(() => { load() }, [tab]) // eslint-disable-line
@@ -130,6 +132,11 @@ export default function Slips() {
   return (
     <div>
       <h1>สลิปโอนเงิน {newCount > 0 && <span className="chip failed">{newCount} ใหม่</span>}</h1>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <button className={view === 'check' ? 'sm primary' : 'sm'} onClick={() => setView('check')}>ตรวจสลิป</button>
+        <button className={view === 'summary' ? 'sm primary' : 'sm'} onClick={() => setView('summary')}>📊 สรุปละเอียด</button>
+      </div>
+      {view === 'summary' ? <SlipSummary /> : (<>
       <SlipTools onDone={load} />
       <div className="row">
         {TABS.map(([v, l]) => <button key={v} className={tab === v ? 'sm primary' : 'sm'} onClick={() => setTab(v)}>{l}</button>)}
@@ -171,6 +178,8 @@ export default function Slips() {
           ))}
         </div>
       )}
+
+      </>)}
 
       {zoom && (
         <div className="modal-bg" onClick={() => setZoom(null)}>
