@@ -15,6 +15,7 @@ export default function Registrations() {
   const [imp, setImp] = useState(null)     // import modal: {text}
   const [msg, setMsg] = useState(null)     // message modal: {text}
   const [detail, setDetail] = useState(null)
+  const [menuAssign, setMenuAssign] = useState(null) // {menus, sel, info} เปลี่ยน Rich Menu ให้ผู้ที่กรองอยู่
   const [view, setView] = useState('list')   // list | reconcile | dups
   const [rec, setRec] = useState(null)
   const LIMIT = 100
@@ -46,6 +47,39 @@ export default function Registrations() {
       await api.exportRegistrations(qs)
       t.ok(`ส่งออก ${format === 'xlsx' ? 'Excel' : 'CSV'} แล้ว (ตามตัวกรองที่เลือก ${nf(total)} รายการ)`)
     } catch (e) { t.err(e.message) } finally { setBusy('') }
+  }
+  const filterQs = () => {
+    const qs = {}
+    if (f.course) qs.course = f.course
+    if (f.paid) qs.paid = f.paid
+    if (f.q.trim()) qs.q = f.q.trim()
+    return qs
+  }
+  const openMenuAssign = async () => {
+    setBusy('menuopen')
+    try {
+      const [info, m] = await Promise.all([api.registrationUserIds(filterQs()), api.richmenus()])
+      const menus = m.menus || []
+      const pre = menus.find((x) => String(x.name).toUpperCase() === 'PRETEST_70')
+      setMenuAssign({ menus, sel: pre?.richMenuId || '', info, result: null })
+    } catch (e) { t.err(e.message) } finally { setBusy('') }
+  }
+  const runMenuAssign = async () => {
+    const { sel, info, menus } = menuAssign
+    const name = menus.find((x) => x.richMenuId === sel)?.name || sel
+    if (!sel) return t.err('เลือก Rich Menu ก่อน')
+    if (!confirm(`เปลี่ยน Rich Menu ของ ${nf(info.count)} คน เป็น "${name}"?\n\n(ตัวกรองตอนนี้: ${f.course || 'ทุกหลักสูตร'} · ${f.q.trim() || 'ไม่มีคำค้น'})`)) return
+    setBusy('menuassign')
+    let ok = 0, fail = 0
+    const errors = []
+    try {
+      for (let i = 0; i < info.userIds.length; i += 200) {
+        const r = await api.assignMenu({ mode: 'link', richMenuId: sel, target: 'list', setDefault: false, userIds: info.userIds.slice(i, i + 200) })
+        ok += r.ok; fail += r.fail; errors.push(...(r.errors || []))
+      }
+      setMenuAssign({ ...menuAssign, result: { ok, fail, errors: errors.slice(0, 20) } })
+      fail ? t.err(`สำเร็จ ${ok} / ล้มเหลว ${fail}`) : t.ok(`เปลี่ยนเมนูแล้ว ${ok} คน`)
+    } catch (e) { t.err(`${e.message} (สำเร็จไปแล้ว ${ok} คน)`) } finally { setBusy('') }
   }
   const doImport = async () => {
     setBusy('import')
@@ -143,6 +177,8 @@ export default function Registrations() {
               <button className="sm" disabled={busy === 'export'} onClick={() => doExport('xlsx')}
                       title="ส่งออกตามตัวกรองที่เลือกอยู่ (ไม่ใช่เฉพาะหน้านี้)">{busy === 'export' && <InlineSpinner />}⬇ นำรายชื่อออก Excel</button>
               <button className="sm" disabled={busy === 'export'} onClick={() => doExport('csv')}>⬇ CSV</button>
+              <button className="sm" disabled={busy === 'menuopen'} onClick={openMenuAssign}
+                      title="เปลี่ยน Rich Menu ให้ทุกคนที่ตรงกับตัวกรองตอนนี้">{busy === 'menuopen' && <InlineSpinner />}🎛 เปลี่ยน Rich Menu</button>
               <button className="sm" onClick={() => setMsg({ text: '' })}>✉️ ส่งข้อความกลุ่มนี้ ({total})</button>
             </div>
           </section>
@@ -230,6 +266,33 @@ export default function Registrations() {
             <textarea rows={5} value={msg.text} onChange={(e) => setMsg({ text: e.target.value })} placeholder="ข้อความ…" />
             <button className="primary" disabled={busy === 'msg' || !msg.text.trim()} onClick={sendMsg}>
               {busy === 'msg' && <InlineSpinner />}ส่ง
+            </button>
+          </div>
+        </div>
+      )}
+
+      {menuAssign && (
+        <div className="modal-bg" onClick={() => busy !== 'menuassign' && setMenuAssign(null)}>
+          <div className="modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="row spread"><h3>เปลี่ยน Rich Menu ให้ผู้ที่กรองอยู่</h3><button className="xs" onClick={() => setMenuAssign(null)}>✕</button></div>
+            <p className="sm">
+              ตัวกรอง: {f.course || 'ทุกหลักสูตร'} · {f.paid === 'true' ? 'จ่ายแล้ว' : f.paid === 'false' ? 'ค้างจ่าย' : 'จ่าย/ค้างทั้งหมด'} · คำค้น "{f.q.trim() || '-'}"
+              <br /><b>{nf(menuAssign.info.count)} คน</b> (ทะเบียน {nf(menuAssign.info.registrations)} รายการ · จ่ายแล้ว {nf(menuAssign.info.paid)} คน)
+              {menuAssign.info.without_user_id > 0 && <span className="muted"> · {nf(menuAssign.info.without_user_id)} รายการไม่มี userId จะข้าม</span>}
+            </p>
+            <label className="sm">เมนูที่จะใช้</label>
+            <select value={menuAssign.sel} onChange={(e) => setMenuAssign({ ...menuAssign, sel: e.target.value })} style={{ width: '100%' }}>
+              <option value="">— เลือก Rich Menu —</option>
+              {menuAssign.menus.map((m) => <option key={m.richMenuId} value={m.richMenuId}>{m.name}</option>)}
+            </select>
+            <p className="muted xs">ไม่เปลี่ยนเมนูเริ่มต้นของทุกคน · คนที่บล็อก/เลิกติดตามจะเปลี่ยนให้ไม่ได้ (นับเป็นล้มเหลว) · ถ้าเมนูนี้ให้สิทธิ์เข้าใช้งาน คนที่ยังไม่จ่ายจะได้สิทธิ์ด้วย</p>
+            {menuAssign.result && (
+              <p className="sm">ผล: สำเร็จ <b>{nf(menuAssign.result.ok)}</b> · ล้มเหลว <b>{nf(menuAssign.result.fail)}</b>
+                {menuAssign.result.errors.length > 0 && <span className="muted xs"> ({menuAssign.result.errors.map((e) => `${e.userId.slice(0, 8)}:${e.code}`).join(', ')})</span>}
+              </p>
+            )}
+            <button className="primary" disabled={busy === 'menuassign' || !menuAssign.sel || !menuAssign.info.count} onClick={runMenuAssign}>
+              {busy === 'menuassign' && <InlineSpinner />}เปลี่ยนเมนูให้ {nf(menuAssign.info.count)} คน
             </button>
           </div>
         </div>

@@ -130,6 +130,7 @@ export const api = {
 
   registrations: (qs = {}) => req('GET', '/registrations?' + new URLSearchParams(qs)),
   registrationsSummary: () => req('GET', '/registrations/summary'),
+  registrationUserIds: (qs = {}) => req('GET', '/registrations/userids?' + new URLSearchParams(qs)),
   exportRegistrations: (qs = {}) => download('/registrations/export?' + new URLSearchParams(qs), 'registrations'),
   registration: (id) => req('GET', `/registrations/${id}`),
   registrationHistory: (id) => req('GET', `/registrations/${id}/history`),

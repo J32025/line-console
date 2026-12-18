@@ -268,3 +268,19 @@ def test_slip_summary_and_export(admin_env, monkeypatch):
     assert db.ops[-1]["action"] == "slips.export"
     c.app.dependency_overrides[current_admin] = lambda: {"userId": "Ux", "role": "viewer"}
     assert c.post("/api/slips/summary/export", json={"format": "csv", "ids": [7]}).status_code == 403
+
+
+def test_registration_userids_filtered_distinct_and_admin_only(admin_env, monkeypatch):
+    c, db = admin_env
+    seen = {}
+
+    async def select_all(table, params=None, **kw):
+        seen.update(params)
+        return [{"line_user_id": "Ua", "paid": True}, {"line_user_id": "Ua", "paid": False},
+                {"line_user_id": "Ub", "paid": False}, {"line_user_id": None, "paid": False}]
+    monkeypatch.setattr(supa, "select_all", select_all)
+    d = c.get("/api/registrations/userids?q=รามา").json()
+    assert d["userIds"] == ["Ua", "Ub"] and d["count"] == 2 and d["without_user_id"] == 1 and d["paid"] == 1
+    assert "org.ilike.*รามา*" in seen["or"]
+    c.app.dependency_overrides[current_admin] = lambda: {"userId": "Ux", "role": "viewer"}
+    assert c.get("/api/registrations/userids").status_code == 403

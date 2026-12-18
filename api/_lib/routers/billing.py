@@ -475,6 +475,24 @@ async def registrations_list(admin=Depends(current_admin), course: str = "", pai
     return {"registrations": rows, "total": total, "limit": limit, "offset": offset}
 
 
+@router.get("/api/registrations/userids")
+async def registrations_userids(admin=Depends(current_admin), course: str = "", paid: str = "", q: str = ""):
+    """userId ที่ไม่ซ้ำของผู้ลงทะเบียนตามตัวกรองเดียวกับหน้ารายการ — ใช้เปลี่ยน Rich Menu เป็นกลุ่ม"""
+    _require_reg_admin(admin)
+    params = {"select": "line_user_id,name,org,paid"}
+    if course:
+        params["course"] = f"eq.{course}"
+    if paid in ("true", "false"):
+        params["paid"] = f"eq.{paid}"
+    if q:
+        params["or"] = f"(name.ilike.*{q}*,tel.ilike.*{q}*,email.ilike.*{q}*,org.ilike.*{q}*,line_user_id.ilike.*{q}*)"
+    rows = await supa.select_all("registrations", params=params)
+    uids = sorted({r["line_user_id"] for r in rows if r.get("line_user_id")})
+    return {"userIds": uids, "count": len(uids), "registrations": len(rows),
+            "without_user_id": sum(1 for r in rows if not r.get("line_user_id")),
+            "paid": len({r["line_user_id"] for r in rows if r.get("line_user_id") and r.get("paid")})}
+
+
 @router.get("/api/registrations/export")
 async def registrations_export(admin=Depends(current_admin), format: str = "xlsx", course: str = "",
                                paid: str = "", q: str = "", sort: str = "", dir: str = ""):
