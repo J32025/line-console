@@ -284,3 +284,72 @@ def test_registration_userids_filtered_distinct_and_admin_only(admin_env, monkey
     assert "org.ilike.*รามา*" in seen["or"]
     c.app.dependency_overrides[current_admin] = lambda: {"userId": "Ux", "role": "viewer"}
     assert c.get("/api/registrations/userids").status_code == 403
+
+
+@pytest.fixture
+def push_env(admin_env, monkeypatch):
+    c, db = admin_env
+    db.sent, db.msgs = [], []
+    db.quota = {"quota": {"type": "limited", "value": 200}, "totalUsage": 150}
+
+    async def select_all(table, params=None, **kw):
+        if table == "registrations":
+            return [{"line_user_id": "Ua"}, {"line_user_id": "Ub"}, {"line_user_id": "Uc"}, {"line_user_id": None}]
+        return [{"line_user_id": "Uc", "is_following": False}, {"line_user_id": "Ua", "is_following": True}]
+
+    async def insert(table, rows, **kw):
+        if table == "messages":
+            db.msgs.extend(rows)
+        else:
+            db.ops.append(dict(rows, id=len(db.ops) + 1))
+
+    async def push_manual(to, messages):
+        db.sent.append((list(to), messages))
+        return {"sent": len(to), "failed": 0, "errors": []}
+
+    async def quota():
+        return db.quota
+    monkeypatch.setattr(supa, "select_all", select_all)
+    monkeypatch.setattr(supa, "insert", insert)
+    monkeypatch.setattr(billing.line, "push_manual", push_manual)
+    monkeypatch.setattr(billing.line, "message_quota", quota)
+    return c, db
+
+
+def test_push_preview_skips_unfollowed_and_shows_quota(push_env):
+    c, db = push_env
+    d = c.get("/api/registrations/push/preview?q=x").json()
+    assert d["count"] == 2 and d["not_following"] == 1 and d["without_user_id"] == 1
+    assert d["quota"]["remaining"] == 50
+
+
+def test_push_sends_logs_and_writes_chat(push_env):
+    c, db = push_env
+    r = c.post("/api/registrations/message", json={"text": " สวัสดี ", "expected_count": 2})
+    assert r.status_code == 200 and r.json()["sent"] == 2
+    assert db.sent == [(["Ua", "Ub"], [{"type": "text", "text": "สวัสดี"}])]
+    assert [o["action"] for o in db.ops] == ["registration.push"] and db.ops[0]["params"]["recipients"] == 2
+    assert [m["line_user_id"] for m in db.msgs] == ["Ua", "Ub"] and db.msgs[0]["by"] == "admin_push"
+
+
+@pytest.mark.parametrize("body,code", [
+    ({"text": "", "expected_count": 2}, 400),
+    ({"text": "x" * 2001, "expected_count": 2}, 400),
+    ({"text": "hi", "expected_count": 5}, 409),     # ตัวกรองเปลี่ยนไประหว่างดูตัวอย่าง
+    ({"text": "hi"}, 409),
+])
+def test_push_rejects_bad_requests_without_sending(push_env, body, code):
+    c, db = push_env
+    assert c.post("/api/registrations/message", json=body).status_code == code
+    assert db.sent == [] and db.ops == []
+
+
+def test_push_blocked_by_quota_and_role(push_env):
+    c, db = push_env
+    db.quota = {"quota": {"type": "limited", "value": 200}, "totalUsage": 199}
+    assert c.post("/api/registrations/message", json={"text": "hi", "expected_count": 2}).status_code == 400
+    assert db.sent == []
+    db.quota = {"quota": {"type": "none"}, "totalUsage": 5}
+    c.app.dependency_overrides[current_admin] = lambda: {"userId": "Ux", "role": "viewer"}
+    assert c.post("/api/registrations/message", json={"text": "hi", "expected_count": 2}).status_code == 403
+    assert db.sent == []

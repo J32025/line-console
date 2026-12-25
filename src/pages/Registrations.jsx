@@ -89,12 +89,24 @@ export default function Registrations() {
       setImp(null); loadSum(); load(0)
     } catch (e) { t.err(e.message) } finally { setBusy('') }
   }
+  const openMsg = async () => {
+    setBusy('msgopen')
+    try {
+      const pv = await api.registrationPushPreview({ ...filterQs() })
+      setMsg({ text: '', pv })
+    } catch (e) { t.err(e.message) } finally { setBusy('') }
+  }
   const sendMsg = async () => {
+    const { pv, text } = msg
+    const left = pv.quota?.remaining
+    if (!confirm(`ส่งข้อความ push ถึง ${nf(pv.count)} คน?\n\n` +
+        `จะใช้โควต้าข้อความของ LINE OA ประมาณ ${nf(pv.count)} ข้อความ${left != null ? ` (เหลือ ${nf(left)})` : ''}\n` +
+        `ตัวกรอง: ${f.course || 'ทุกหลักสูตร'} · ${f.q.trim() || 'ไม่มีคำค้น'}\n\n"${text.slice(0, 120)}${text.length > 120 ? '…' : ''}"\n\nส่งแล้วยกเลิกไม่ได้`)) return
     setBusy('msg')
     try {
-      const r = await api.messageRegistrations({ course: f.course || undefined, paid: f.paid || undefined,
-        messages: [{ type: 'text', text: msg.text }] })
-      t.ok(`ส่งแล้ว ${r.sent} คน${r.failed ? ` (พลาด ${r.failed})` : ''}`)
+      const r = await api.messageRegistrations({ ...filterQs(), text, expected_count: pv.count })
+      r.failed ? t.err(`ส่งสำเร็จ ${nf(r.sent)} คน · ล้มเหลว ${nf(r.failed)} คน (${(r.errors || []).map((e) => e.code).join(',')})`)
+        : t.ok(`ส่งแล้ว ${nf(r.sent)} คน`)
       setMsg(null)
     } catch (e) { t.err(e.message) } finally { setBusy('') }
   }
@@ -179,7 +191,7 @@ export default function Registrations() {
               <button className="sm" disabled={busy === 'export'} onClick={() => doExport('csv')}>⬇ CSV</button>
               <button className="sm" disabled={busy === 'menuopen'} onClick={openMenuAssign}
                       title="เปลี่ยน Rich Menu ให้ทุกคนที่ตรงกับตัวกรองตอนนี้">{busy === 'menuopen' && <InlineSpinner />}🎛 เปลี่ยน Rich Menu</button>
-              <button className="sm" onClick={() => setMsg({ text: '' })}>✉️ ส่งข้อความกลุ่มนี้ ({total})</button>
+              <button className="sm" disabled={busy === 'msgopen'} onClick={openMsg}>{busy === 'msgopen' && <InlineSpinner />}✉️ ส่งข้อความกลุ่มนี้ ({total})</button>
             </div>
           </section>
 
@@ -257,15 +269,25 @@ export default function Registrations() {
       )}
 
       {msg && (
-        <div className="modal-bg" onClick={() => setMsg(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="row spread"><h3>ส่งข้อความ</h3><button className="xs" onClick={() => setMsg(null)}>✕</button></div>
-            <p className="muted xs">
-              ส่งหา: {f.course || 'ทุกหลักสูตร'} · {f.paid === 'true' ? 'จ่ายแล้ว' : f.paid === 'false' ? 'ค้างจ่าย' : 'จ่าย/ค้าง ทั้งหมด'} — รวม {total} คน (multicast)
+        <div className="modal-bg" onClick={() => busy !== 'msg' && setMsg(null)}>
+          <div className="modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="row spread"><h3>ส่งข้อความ (push)</h3><button className="xs" onClick={() => setMsg(null)}>✕</button></div>
+            <p className="sm">
+              ส่งหา: {f.course || 'ทุกหลักสูตร'} · {f.paid === 'true' ? 'จ่ายแล้ว' : f.paid === 'false' ? 'ค้างจ่าย' : 'จ่าย/ค้างทั้งหมด'} · คำค้น "{f.q.trim() || '-'}"
+              <br /><b>{nf(msg.pv.count)} คน</b>
+              {msg.pv.not_following > 0 && <span className="muted"> · ข้าม {nf(msg.pv.not_following)} คนที่เลิกติดตาม</span>}
+              {msg.pv.without_user_id > 0 && <span className="muted"> · ข้าม {nf(msg.pv.without_user_id)} รายการที่ไม่มี userId</span>}
             </p>
-            <textarea rows={5} value={msg.text} onChange={(e) => setMsg({ text: e.target.value })} placeholder="ข้อความ…" />
-            <button className="primary" disabled={busy === 'msg' || !msg.text.trim()} onClick={sendMsg}>
-              {busy === 'msg' && <InlineSpinner />}ส่ง
+            <p className="xs" style={{ color: 'var(--warn)' }}>
+              ⚠ push เสียโควต้าข้อความของ LINE OA ต่อคนต่อข้อความ
+              {msg.pv.quota?.remaining != null ? ` — เดือนนี้เหลือ ${nf(msg.pv.quota.remaining)} จาก ${nf(msg.pv.quota.limit)}`
+                : msg.pv.quota?.known ? ' (แผนไม่จำกัดโควต้า)' : ' — อ่านโควต้าที่เหลือไม่ได้'}
+            </p>
+            <textarea rows={6} maxLength={2000} value={msg.text} onChange={(e) => setMsg({ ...msg, text: e.target.value })} placeholder="ข้อความ…" />
+            <div className="muted xs">{msg.text.length}/2000 · ข้อความล้วน (ไม่มีรูป/ปุ่ม)</div>
+            <button className="primary" disabled={busy === 'msg' || !msg.text.trim() || !msg.pv.count ||
+              (msg.pv.quota?.remaining != null && msg.pv.count > msg.pv.quota.remaining) || msg.pv.count > msg.pv.max} onClick={sendMsg}>
+              {busy === 'msg' && <InlineSpinner />}ส่งถึง {nf(msg.pv.count)} คน
             </button>
           </div>
         </div>

@@ -3295,6 +3295,7 @@ async def users(admin=Depends(current_admin), limit: int = 100, offset: int = 0,
         "order": "updated_at.desc",
         "limit": str(min(limit, 1000)), "offset": str(offset),
     }
+    q = (q or "").strip()   # วาง userId แล้วติดช่องว่าง/ขึ้นบรรทัดมาด้วย = หาไม่เจอ
     if q:
         params["or"] = f"(line_user_id.ilike.*{q}*,display_name.ilike.*{q}*,note.ilike.*{q}*)"
     if following in ("true", "false"):

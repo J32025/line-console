@@ -230,6 +230,38 @@ async def narrowcast(messages: list, recipient=None, filter_=None, limit=None):
     return 410, PAID_SEND_OFF, None
 
 
+async def push_manual(to: list[str], messages: list) -> dict:
+    """ส่ง push/multicast จริง (เสียโควต้า) — เรียกได้จากปุ่ม "ส่งข้อความ" ที่แอดมินกดเองเท่านั้น
+    ห้ามเรียกจากระบบอัตโนมัติ/cron/webhook (push อื่น ๆ ทั้งหมดยังปิดอยู่ ดู push() ด้านบน)
+    แบ่งชุดละ 500 · ใช้ retry key เดียวกันตอนลองซ้ำ LINE จึงไม่ส่งซ้ำ · คืน {sent, failed, errors}
+    sent = จำนวนคนที่คำสั่งสำเร็จ (LINE ข้ามคนที่บล็อกเองและไม่คิดโควต้าให้คนนั้น)"""
+    import uuid
+    out = {"sent": 0, "failed": 0, "errors": []}
+    for i in range(0, len(to), 500):
+        chunk = to[i:i + 500]
+        key = str(uuid.uuid4())
+        path, body = (("/v2/bot/message/push", {"to": chunk[0], "messages": messages}) if len(chunk) == 1
+                      else ("/v2/bot/message/multicast", {"to": chunk, "messages": messages}))
+        code, text = 0, ""
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=30) as c:
+                    r = await c.post(f"{LINE_API}{path}", headers={**_auth(), "X-Line-Retry-Key": key}, json=body)
+                code, text = r.status_code, r.text[:200]
+            except Exception as e:  # noqa: BLE001
+                code, text = 0, repr(e)[:200]
+            if code in (200, 409) or (code != 0 and code < 500 and code != 429):
+                break
+            await asyncio.sleep(2 ** attempt)
+        if code in (200, 409):     # 409 = retry key ซ้ำ แปลว่าชุดนี้ส่งสำเร็จไปแล้ว
+            out["sent"] += len(chunk)
+        else:
+            out["failed"] += len(chunk)
+            if len(out["errors"]) < 5:
+                out["errors"].append({"code": code, "detail": text, "first_user": chunk[0][:8]})
+    return out
+
+
 async def validate_messages(messages: list):
     r = await _req("POST", "/v2/bot/message/validate/push", json={"messages": messages})
     return r.status_code == 200, r.text

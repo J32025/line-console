@@ -16,11 +16,20 @@ def test_paid_sends_never_touch_the_network(monkeypatch):
         assert asyncio.run(coro) == (410, line.PAID_SEND_OFF, None)
 
 
-def test_no_paid_endpoint_left_in_source():
+def test_paid_endpoints_only_in_manual_push():
+    """endpoint ส่งแบบเสียโควต้ามีได้ที่เดียว: line.push_manual (push/multicast) · broadcast/narrowcast ห้ามมีเลย
+    และ push_manual ถูกเรียกได้จากปุ่มส่งข้อความหน้าผู้ลงทะเบียนที่เดียว (ห้ามจาก cron/webhook/ระบบอัตโนมัติ)"""
     import pathlib
-    src = "".join(p.read_text(encoding="utf8") for p in pathlib.Path(line.__file__).parent.rglob("*.py"))
-    for path in ("message/push\"", "message/multicast\"", "message/broadcast\"", "message/narrowcast\""):
-        assert "/v2/bot/" + path not in src
+    root = pathlib.Path(line.__file__).parent
+    files = {p: p.read_text(encoding="utf8") for p in root.rglob("*.py")}
+    for path in ("message/broadcast\"", "message/narrowcast\""):
+        assert not [p for p, t in files.items() if "/v2/bot/" + path in t]
+    for path in ("message/push\"", "message/multicast\""):
+        assert [p.name for p, t in files.items() if "/v2/bot/" + path in t] == ["line.py"]
+    users = sorted(p.name for p, t in files.items() if "push_manual(" in t and p.name != "line.py")
+    assert users == ["billing.py"]
+    billing = files[root / "routers" / "billing.py"]
+    assert billing.count("push_manual(") == 1 and "_require_reg_admin(admin)" in billing.split("push_manual(")[0].split("async def registrations_message")[-1]
 
 
 class _Resp:

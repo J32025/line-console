@@ -475,18 +475,55 @@ async def registrations_list(admin=Depends(current_admin), course: str = "", pai
     return {"registrations": rows, "total": total, "limit": limit, "offset": offset}
 
 
-@router.get("/api/registrations/userids")
-async def registrations_userids(admin=Depends(current_admin), course: str = "", paid: str = "", q: str = ""):
-    """userId ที่ไม่ซ้ำของผู้ลงทะเบียนตามตัวกรองเดียวกับหน้ารายการ — ใช้เปลี่ยน Rich Menu เป็นกลุ่ม"""
-    _require_reg_admin(admin)
-    params = {"select": "line_user_id,name,org,paid"}
+def _reg_filter_params(course: str = "", paid: str = "", q: str = "") -> dict:
+    params: dict = {}
     if course:
         params["course"] = f"eq.{course}"
     if paid in ("true", "false"):
         params["paid"] = f"eq.{paid}"
     if q:
         params["or"] = f"(name.ilike.*{q}*,tel.ilike.*{q}*,email.ilike.*{q}*,org.ilike.*{q}*,line_user_id.ilike.*{q}*)"
-    rows = await supa.select_all("registrations", params=params)
+    return params
+
+
+_PUSH_MAX = 2000
+
+
+async def _push_recipients(course: str, paid: str, q: str) -> dict:
+    """ผู้รับข้อความตามตัวกรอง: ตัดคนที่เลิกติดตามออก (ส่งไม่ถึงอยู่แล้ว) และรายการที่ไม่มี userId"""
+    rows = await supa.select_all("registrations", params={"select": "line_user_id", **_reg_filter_params(course, paid, q)})
+    uids = sorted({r["line_user_id"] for r in rows if r.get("line_user_id")})
+    users = await supa.select_all("line_users", params={"select": "line_user_id,is_following"})
+    gone = {u["line_user_id"] for u in users if u.get("is_following") is False}
+    return {"userIds": [u for u in uids if u not in gone], "not_following": sum(1 for u in uids if u in gone),
+            "without_user_id": sum(1 for r in rows if not r.get("line_user_id"))}
+
+
+async def _push_quota() -> dict:
+    try:
+        d = await line.message_quota()
+    except Exception as ex:  # noqa: BLE001
+        return {"known": False, "error": repr(ex)[:120]}
+    q, used = d.get("quota") or {}, d.get("totalUsage")
+    limited = q.get("type") == "limited" and q.get("value") is not None
+    return {"known": bool(q) and used is not None, "type": q.get("type"), "limit": q.get("value") if limited else None,
+            "used": used, "remaining": (q["value"] - used) if (limited and used is not None) else None}
+
+
+@router.get("/api/registrations/push/preview")
+async def registrations_push_preview(admin=Depends(current_admin), course: str = "", paid: str = "", q: str = ""):
+    _require_reg_admin(admin)
+    r = await _push_recipients(course, paid, q)
+    return {"count": len(r["userIds"]), "not_following": r["not_following"], "without_user_id": r["without_user_id"],
+            "quota": await _push_quota(), "max": _PUSH_MAX}
+
+
+@router.get("/api/registrations/userids")
+async def registrations_userids(admin=Depends(current_admin), course: str = "", paid: str = "", q: str = ""):
+    """userId ที่ไม่ซ้ำของผู้ลงทะเบียนตามตัวกรองเดียวกับหน้ารายการ — ใช้เปลี่ยน Rich Menu เป็นกลุ่ม"""
+    _require_reg_admin(admin)
+    rows = await supa.select_all("registrations", params={
+        "select": "line_user_id,name,org,paid", **_reg_filter_params(course, paid, q)})
     uids = sorted({r["line_user_id"] for r in rows if r.get("line_user_id")})
     return {"userIds": uids, "count": len(uids), "registrations": len(rows),
             "without_user_id": sum(1 for r in rows if not r.get("line_user_id")),
@@ -500,13 +537,8 @@ async def registrations_export(admin=Depends(current_admin), format: str = "xlsx
     _require_reg_admin(admin)
     if format not in ("xlsx", "csv"):
         raise HTTPException(400, "format ต้องเป็น xlsx หรือ csv")
-    params = {"select": ",".join(k for k, _ in EXPORT_COLS), "order": order_param(sort, dir)}
-    if course:
-        params["course"] = f"eq.{course}"
-    if paid in ("true", "false"):
-        params["paid"] = f"eq.{paid}"
-    if q:
-        params["or"] = f"(name.ilike.*{q}*,tel.ilike.*{q}*,email.ilike.*{q}*,org.ilike.*{q}*,line_user_id.ilike.*{q}*)"
+    params = {"select": ",".join(k for k, _ in EXPORT_COLS), "order": order_param(sort, dir),
+              **_reg_filter_params(course, paid, q)}
     rows = await supa.select_all("registrations", params=params)
     await supa.log_operation(admin.get("name") or admin.get("userId"), "registration.export",
                              {"format": format, "course": course, "paid": paid, "q": q}, {"rows": len(rows)})
@@ -882,5 +914,39 @@ async def registration_delete(rid: int, admin=Depends(current_admin)):
 
 @router.post("/api/registrations/message")
 async def registrations_message(req: Request, admin=Depends(current_admin)):
-    """ส่งข้อความหาผู้ลงทะเบียนตาม filter (course / paid)"""
-    raise HTTPException(410, line.PAID_SEND_OFF)
+    """ส่งข้อความแบบ push หาผู้ลงทะเบียนตามตัวกรอง (course / paid / q) — เสียโควต้าข้อความของ LINE OA
+    เฉพาะ owner/admin · ต้องส่ง expected_count ที่ตรงกับจำนวนผู้รับตอนนี้ (กันตัวกรองเปลี่ยนระหว่างดูตัวอย่าง)
+    · ไม่ส่งเกินโควต้าที่เหลือ · บันทึกประวัติและลงแชตของแต่ละคน"""
+    _require_reg_admin(admin)
+    b = await req.json()
+    text = _clean_str(str(b.get("text") or "").strip())
+    if not text or len(text) > 2000:
+        raise HTTPException(400, "ข้อความต้องมี 1–2000 ตัวอักษร")
+    course, paid, q = str(b.get("course") or ""), str(b.get("paid") or ""), str(b.get("q") or "").strip()
+    r = await _push_recipients(course, paid, q)
+    uids = r["userIds"]
+    if not uids:
+        raise HTTPException(400, "ไม่มีผู้รับตามตัวกรองนี้")
+    if len(uids) > _PUSH_MAX:
+        raise HTTPException(400, f"ผู้รับ {len(uids)} คน เกินที่ส่งได้ครั้งละ {_PUSH_MAX} — กรองให้แคบลงก่อน")
+    if b.get("expected_count") != len(uids):
+        raise HTTPException(409, f"จำนวนผู้รับเปลี่ยนเป็น {len(uids)} คน (ที่ยืนยันไว้ {b.get('expected_count')}) — เปิดหน้าต่างส่งข้อความใหม่แล้วตรวจอีกครั้ง")
+    quota = await _push_quota()
+    if quota.get("remaining") is not None and len(uids) > quota["remaining"]:
+        raise HTTPException(400, f"โควต้าข้อความเดือนนี้เหลือ {quota['remaining']} แต่จะส่ง {len(uids)} คน — ไม่ส่งเพื่อกันเกินโควต้า")
+    msgs = [{"type": "text", "text": text}]
+    res = await line.push_manual(uids, msgs)
+    actor = admin.get("name") or admin.get("userId")
+    await supa.log_operation(actor, "registration.push",
+                             {"course": course, "paid": paid, "q": q, "recipients": len(uids), "text": text[:300]},
+                             res, "ok" if not res["failed"] else "partial")
+    if res["sent"]:   # ลงแชต เพื่อให้ประวัติของแต่ละคนเห็นว่าได้รับข้อความนี้
+        try:
+            ok_uids = uids if not res["failed"] else uids[:0]
+            for i in range(0, len(ok_uids), 500):
+                await supa.insert("messages", [{"line_user_id": u, "direction": "out", "by": "admin_push",
+                                                "msg_type": "text", "text": text, "payload": msgs[0]}
+                                               for u in ok_uids[i:i + 500]])
+        except Exception as ex:  # noqa: BLE001
+            print("push message log error:", repr(ex)[:160])
+    return {"ok": not res["failed"], "recipients": len(uids), **res}
