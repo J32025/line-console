@@ -15,6 +15,7 @@ export default function Registrations() {
   const [imp, setImp] = useState(null)     // import modal: {text}
   const [msg, setMsg] = useState(null)     // message modal: {text}
   const [detail, setDetail] = useState(null)
+  const [picked, setPicked] = useState(() => new Set())   // userId ที่ติ๊กเลือกไว้ (คงอยู่ข้ามหน้า/ตัวกรอง)
   const [menuAssign, setMenuAssign] = useState(null) // {menus, sel, info} เปลี่ยน Rich Menu ให้ผู้ที่กรองอยู่
   const [view, setView] = useState('list')   // list | reconcile | dups
   const [rec, setRec] = useState(null)
@@ -55,10 +56,30 @@ export default function Registrations() {
     if (f.q.trim()) qs.q = f.q.trim()
     return qs
   }
+  const pickedIds = () => [...picked]
+  const togglePick = (uid) => setPicked((s) => { const n = new Set(s); n.has(uid) ? n.delete(uid) : n.add(uid); return n })
+  const pickable = (list || []).filter((r) => r.line_user_id)
+  const allPicked = pickable.length > 0 && pickable.every((r) => picked.has(r.line_user_id))
+  const togglePickAll = () => setPicked((s) => {
+    const n = new Set(s)
+    pickable.forEach((r) => (allPicked ? n.delete(r.line_user_id) : n.add(r.line_user_id)))
+    return n
+  })
+  const pickAllFiltered = async () => {
+    setBusy('pickall')
+    try {
+      const d = await api.registrationUserIds(filterQs())
+      setPicked(new Set(d.userIds))
+      t.ok(`เลือกทุกคนที่กรองอยู่ ${nf(d.count)} คน`)
+    } catch (e) { t.err(e.message) } finally { setBusy('') }
+  }
   const openMenuAssign = async () => {
     setBusy('menuopen')
     try {
-      const [info, m] = await Promise.all([api.registrationUserIds(filterQs()), api.richmenus()])
+      const info = picked.size
+        ? { userIds: pickedIds(), count: picked.size, registrations: picked.size, without_user_id: 0, paid: null }
+        : await api.registrationUserIds(filterQs())
+      const m = await api.richmenus()
       const menus = m.menus || []
       const pre = menus.find((x) => String(x.name).toUpperCase() === 'PRETEST_70')
       setMenuAssign({ menus, sel: pre?.richMenuId || '', info, result: null })
@@ -68,7 +89,7 @@ export default function Registrations() {
     const { sel, info, menus } = menuAssign
     const name = menus.find((x) => x.richMenuId === sel)?.name || sel
     if (!sel) return t.err('เลือก Rich Menu ก่อน')
-    if (!confirm(`เปลี่ยน Rich Menu ของ ${nf(info.count)} คน เป็น "${name}"?\n\n(ตัวกรองตอนนี้: ${f.course || 'ทุกหลักสูตร'} · ${f.q.trim() || 'ไม่มีคำค้น'})`)) return
+    if (!confirm(`เปลี่ยน Rich Menu ของ ${nf(info.count)} คน เป็น "${name}"?\n\n(${picked.size ? 'เฉพาะคนที่ติ๊กเลือก' : `ตัวกรองตอนนี้: ${f.course || 'ทุกหลักสูตร'} · ${f.q.trim() || 'ไม่มีคำค้น'}`})`)) return
     setBusy('menuassign')
     let ok = 0, fail = 0
     const errors = []
@@ -92,8 +113,8 @@ export default function Registrations() {
   const openMsg = async () => {
     setBusy('msgopen')
     try {
-      const pv = await api.registrationPushPreview({ ...filterQs() })
-      setMsg({ text: '', pv })
+      const pv = await api.registrationPushPreview(picked.size ? { userIds: pickedIds() } : filterQs())
+      setMsg({ text: '', pv, picked: picked.size > 0 })
     } catch (e) { t.err(e.message) } finally { setBusy('') }
   }
   const sendMsg = async () => {
@@ -101,10 +122,10 @@ export default function Registrations() {
     const left = pv.quota?.remaining
     if (!confirm(`ส่งข้อความ push ถึง ${nf(pv.count)} คน?\n\n` +
         `จะใช้โควต้าข้อความของ LINE OA ประมาณ ${nf(pv.count)} ข้อความ${left != null ? ` (เหลือ ${nf(left)})` : ''}\n` +
-        `ตัวกรอง: ${f.course || 'ทุกหลักสูตร'} · ${f.q.trim() || 'ไม่มีคำค้น'}\n\n"${text.slice(0, 120)}${text.length > 120 ? '…' : ''}"\n\nส่งแล้วยกเลิกไม่ได้`)) return
+        `${msg.picked ? 'เฉพาะคนที่ติ๊กเลือก' : `ตัวกรอง: ${f.course || 'ทุกหลักสูตร'} · ${f.q.trim() || 'ไม่มีคำค้น'}`}\n\n"${text.slice(0, 120)}${text.length > 120 ? '…' : ''}"\n\nส่งแล้วยกเลิกไม่ได้`)) return
     setBusy('msg')
     try {
-      const r = await api.messageRegistrations({ ...filterQs(), text, expected_count: pv.count })
+      const r = await api.messageRegistrations({ ...(msg.picked ? { userIds: pickedIds() } : filterQs()), text, expected_count: pv.count })
       r.failed ? t.err(`ส่งสำเร็จ ${nf(r.sent)} คน · ล้มเหลว ${nf(r.failed)} คน (${(r.errors || []).map((e) => e.code).join(',')})`)
         : t.ok(`ส่งแล้ว ${nf(r.sent)} คน`)
       setMsg(null)
@@ -191,7 +212,9 @@ export default function Registrations() {
               <button className="sm" disabled={busy === 'export'} onClick={() => doExport('csv')}>⬇ CSV</button>
               <button className="sm" disabled={busy === 'menuopen'} onClick={openMenuAssign}
                       title="เปลี่ยน Rich Menu ให้ทุกคนที่ตรงกับตัวกรองตอนนี้">{busy === 'menuopen' && <InlineSpinner />}🎛 เปลี่ยน Rich Menu</button>
-              <button className="sm" disabled={busy === 'msgopen'} onClick={openMsg}>{busy === 'msgopen' && <InlineSpinner />}✉️ ส่งข้อความกลุ่มนี้ ({total})</button>
+              <button className="sm" disabled={busy === 'msgopen'} onClick={openMsg}>{busy === 'msgopen' && <InlineSpinner />}✉️ {picked.size ? `ส่งข้อความถึงที่เลือก (${nf(picked.size)})` : `ส่งข้อความกลุ่มนี้ (${nf(total)})`}</button>
+              <button className="sm" disabled={busy === 'pickall'} onClick={pickAllFiltered}>{busy === 'pickall' && <InlineSpinner />}☑ เลือกทุกคนที่กรองอยู่</button>
+              {picked.size > 0 && <button className="sm" onClick={() => setPicked(new Set())}>✕ ล้างที่เลือก ({nf(picked.size)})</button>}
             </div>
           </section>
 
@@ -201,6 +224,7 @@ export default function Registrations() {
                 <table>
                   <thead>
                     <tr>
+                      <th><input type="checkbox" checked={allPicked} onChange={togglePickAll} title="เลือกทุกคนในหน้านี้" /></th>
                       <SortTh k="name" sort={sort} setSort={setSort}>ชื่อ</SortTh><th>userId</th>
                       <SortTh k="course" sort={sort} setSort={setSort}>หลักสูตร</SortTh>
                       <SortTh k="org" sort={sort} setSort={setSort}>สังกัด</SortTh>
@@ -211,7 +235,8 @@ export default function Registrations() {
                   </thead>
                   <tbody>
                     {list.map((r) => (
-                      <tr key={r.id}>
+                      <tr key={r.id} style={picked.has(r.line_user_id) ? { background: 'var(--primary-bg, #eef7ee)' } : undefined}>
+                        <td><input type="checkbox" disabled={!r.line_user_id} checked={picked.has(r.line_user_id)} onChange={() => togglePick(r.line_user_id)} /></td>
                         <td>{r.name || <span className="muted mono xs">{(r.line_user_id || '').slice(0, 10)}</span>}</td>
                         <td>
                           <span className="mono xs">{(r.line_user_id || '').slice(0, 10)}…</span>
@@ -235,7 +260,7 @@ export default function Registrations() {
                         <td><button className="xs" onClick={() => setDetail(r.id)}>รายละเอียด</button></td>
                       </tr>
                     ))}
-                    {!list.length && <tr><td colSpan={9} className="muted center">ไม่มีข้อมูล</td></tr>}
+                    {!list.length && <tr><td colSpan={10} className="muted center">ไม่มีข้อมูล</td></tr>}
                   </tbody>
                 </table>
                 {list.length < total && (
@@ -273,7 +298,7 @@ export default function Registrations() {
           <div className="modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
             <div className="row spread"><h3>ส่งข้อความ (push)</h3><button className="xs" onClick={() => setMsg(null)}>✕</button></div>
             <p className="sm">
-              ส่งหา: {f.course || 'ทุกหลักสูตร'} · {f.paid === 'true' ? 'จ่ายแล้ว' : f.paid === 'false' ? 'ค้างจ่าย' : 'จ่าย/ค้างทั้งหมด'} · คำค้น "{f.q.trim() || '-'}"
+              {msg.picked ? 'ส่งเฉพาะคนที่ติ๊กเลือกไว้' : <>ส่งหา: {f.course || 'ทุกหลักสูตร'} · {f.paid === 'true' ? 'จ่ายแล้ว' : f.paid === 'false' ? 'ค้างจ่าย' : 'จ่าย/ค้างทั้งหมด'} · คำค้น "{f.q.trim() || '-'}"</>}
               <br /><b>{nf(msg.pv.count)} คน</b>
               {msg.pv.not_following > 0 && <span className="muted"> · ข้าม {nf(msg.pv.not_following)} คนที่เลิกติดตาม</span>}
               {msg.pv.without_user_id > 0 && <span className="muted"> · ข้าม {nf(msg.pv.without_user_id)} รายการที่ไม่มี userId</span>}
@@ -298,8 +323,8 @@ export default function Registrations() {
           <div className="modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
             <div className="row spread"><h3>เปลี่ยน Rich Menu ให้ผู้ที่กรองอยู่</h3><button className="xs" onClick={() => setMenuAssign(null)}>✕</button></div>
             <p className="sm">
-              ตัวกรอง: {f.course || 'ทุกหลักสูตร'} · {f.paid === 'true' ? 'จ่ายแล้ว' : f.paid === 'false' ? 'ค้างจ่าย' : 'จ่าย/ค้างทั้งหมด'} · คำค้น "{f.q.trim() || '-'}"
-              <br /><b>{nf(menuAssign.info.count)} คน</b> (ทะเบียน {nf(menuAssign.info.registrations)} รายการ · จ่ายแล้ว {nf(menuAssign.info.paid)} คน)
+              {picked.size ? 'เฉพาะคนที่ติ๊กเลือกไว้' : <>ตัวกรอง: {f.course || 'ทุกหลักสูตร'} · {f.paid === 'true' ? 'จ่ายแล้ว' : f.paid === 'false' ? 'ค้างจ่าย' : 'จ่าย/ค้างทั้งหมด'} · คำค้น "{f.q.trim() || '-'}"</>}
+              <br /><b>{nf(menuAssign.info.count)} คน</b>{menuAssign.info.paid != null && <> (ทะเบียน {nf(menuAssign.info.registrations)} รายการ · จ่ายแล้ว {nf(menuAssign.info.paid)} คน)</>}
               {menuAssign.info.without_user_id > 0 && <span className="muted"> · {nf(menuAssign.info.without_user_id)} รายการไม่มี userId จะข้าม</span>}
             </p>
             <label className="sm">เมนูที่จะใช้</label>

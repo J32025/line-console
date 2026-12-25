@@ -489,10 +489,15 @@ def _reg_filter_params(course: str = "", paid: str = "", q: str = "") -> dict:
 _PUSH_MAX = 2000
 
 
-async def _push_recipients(course: str, paid: str, q: str) -> dict:
-    """ผู้รับข้อความตามตัวกรอง: ตัดคนที่เลิกติดตามออก (ส่งไม่ถึงอยู่แล้ว) และรายการที่ไม่มี userId"""
-    rows = await supa.select_all("registrations", params={"select": "line_user_id", **_reg_filter_params(course, paid, q)})
+async def _push_recipients(course: str, paid: str, q: str, picked=None) -> dict:
+    """ผู้รับข้อความ: ตามตัวกรอง หรือ (ถ้าส่ง picked มา) เฉพาะคนที่แอดมินติ๊กเลือก — แต่ต้องเป็นผู้ลงทะเบียนจริงเท่านั้น
+    ตัดคนที่เลิกติดตามออก (ส่งไม่ถึงอยู่แล้ว) และรายการที่ไม่มี userId"""
+    rows = await supa.select_all("registrations", params={
+        "select": "line_user_id", **({} if picked is not None else _reg_filter_params(course, paid, q))})
     uids = sorted({r["line_user_id"] for r in rows if r.get("line_user_id")})
+    if picked is not None:
+        want = {str(u).strip() for u in picked if isinstance(u, str)}
+        uids = [u for u in uids if u in want]
     users = await supa.select_all("line_users", params={"select": "line_user_id,is_following"})
     gone = {u["line_user_id"] for u in users if u.get("is_following") is False}
     return {"userIds": [u for u in uids if u not in gone], "not_following": sum(1 for u in uids if u in gone),
@@ -510,10 +515,13 @@ async def _push_quota() -> dict:
             "used": used, "remaining": (q["value"] - used) if (limited and used is not None) else None}
 
 
-@router.get("/api/registrations/push/preview")
-async def registrations_push_preview(admin=Depends(current_admin), course: str = "", paid: str = "", q: str = ""):
+@router.post("/api/registrations/push/preview")
+async def registrations_push_preview(req: Request, admin=Depends(current_admin)):
+    """ตัวอย่างผู้รับ — body: {course, paid, q} หรือ {userIds:[...]} (คนที่ติ๊กเลือก)"""
     _require_reg_admin(admin)
-    r = await _push_recipients(course, paid, q)
+    b = await req.json()
+    r = await _push_recipients(str(b.get("course") or ""), str(b.get("paid") or ""), str(b.get("q") or "").strip(),
+                               b.get("userIds") if isinstance(b.get("userIds"), list) else None)
     return {"count": len(r["userIds"]), "not_following": r["not_following"], "without_user_id": r["without_user_id"],
             "quota": await _push_quota(), "max": _PUSH_MAX}
 
@@ -923,7 +931,8 @@ async def registrations_message(req: Request, admin=Depends(current_admin)):
     if not text or len(text) > 2000:
         raise HTTPException(400, "ข้อความต้องมี 1–2000 ตัวอักษร")
     course, paid, q = str(b.get("course") or ""), str(b.get("paid") or ""), str(b.get("q") or "").strip()
-    r = await _push_recipients(course, paid, q)
+    picked = b.get("userIds") if isinstance(b.get("userIds"), list) else None
+    r = await _push_recipients(course, paid, q, picked)
     uids = r["userIds"]
     if not uids:
         raise HTTPException(400, "ไม่มีผู้รับตามตัวกรองนี้")
@@ -938,7 +947,8 @@ async def registrations_message(req: Request, admin=Depends(current_admin)):
     res = await line.push_manual(uids, msgs)
     actor = admin.get("name") or admin.get("userId")
     await supa.log_operation(actor, "registration.push",
-                             {"course": course, "paid": paid, "q": q, "recipients": len(uids), "text": text[:300]},
+                             {"course": course, "paid": paid, "q": q, "recipients": len(uids), "text": text[:300],
+                              "picked": picked is not None, "user_ids": uids[:200]},
                              res, "ok" if not res["failed"] else "partial")
     if res["sent"]:   # ลงแชต เพื่อให้ประวัติของแต่ละคนเห็นว่าได้รับข้อความนี้
         try:

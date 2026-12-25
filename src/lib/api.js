@@ -161,7 +161,7 @@ export const api = {
   createTasksBulk: (payload) => req('POST', '/tasks/bulk', payload),
   updateTask: (id, patch) => req('PATCH', `/tasks/${id}`, patch),
   delTask: (id) => req('DELETE', `/tasks/${id}`),
-  registrationPushPreview: (qs = {}) => req('GET', '/registrations/push/preview?' + new URLSearchParams(qs)),
+  registrationPushPreview: (body = {}) => req('POST', '/registrations/push/preview', body),
   messageRegistrations: (payload) => req('POST', '/registrations/message', payload),
 
   slipSummary: () => req('GET', '/slips/summary'),

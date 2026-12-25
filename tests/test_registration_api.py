@@ -318,7 +318,7 @@ def push_env(admin_env, monkeypatch):
 
 def test_push_preview_skips_unfollowed_and_shows_quota(push_env):
     c, db = push_env
-    d = c.get("/api/registrations/push/preview?q=x").json()
+    d = c.post("/api/registrations/push/preview", json={"q": "x"}).json()
     assert d["count"] == 2 and d["not_following"] == 1 and d["without_user_id"] == 1
     assert d["quota"]["remaining"] == 50
 
@@ -352,4 +352,19 @@ def test_push_blocked_by_quota_and_role(push_env):
     db.quota = {"quota": {"type": "none"}, "totalUsage": 5}
     c.app.dependency_overrides[current_admin] = lambda: {"userId": "Ux", "role": "viewer"}
     assert c.post("/api/registrations/message", json={"text": "hi", "expected_count": 2}).status_code == 403
+    assert db.sent == []
+
+
+def test_push_only_to_picked_registrants(push_env):
+    c, db = push_env
+    # Ub ติ๊กเลือก · Uc เลิกติดตาม (ถูกตัด) · Uz ไม่ใช่ผู้ลงทะเบียน (ถูกตัด) · ค่าที่ไม่ใช่ข้อความถูกข้าม
+    picked = ["Ub", "Uc", "Uz", 5]
+    pv = c.post("/api/registrations/push/preview", json={"userIds": picked}).json()
+    assert pv["count"] == 1 and pv["not_following"] == 1
+    r = c.post("/api/registrations/message", json={"text": "เฉพาะคุณ", "userIds": picked, "expected_count": 1})
+    assert r.status_code == 200 and db.sent[0][0] == ["Ub"]
+    assert db.ops[0]["params"]["picked"] is True and db.ops[0]["params"]["user_ids"] == ["Ub"]
+    # เลือกว่างเปล่า = ไม่ส่งใครเลย (ไม่ตกไปใช้ตัวกรองทั้งหมด)
+    db.sent.clear()
+    assert c.post("/api/registrations/message", json={"text": "x", "userIds": [], "expected_count": 0}).status_code == 400
     assert db.sent == []
