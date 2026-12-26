@@ -4027,9 +4027,10 @@ async def _course_info_messages(prefix: str) -> list:
                 lines.append(f"• {title}{start}")
                 if c.get("schedule"):
                     lines.append(f"  ตารางเรียน: {c['schedule']}")
-        else:
+        elif await _get_setting("reg_liff_url", None):
+            # ตารางคลาสยังไม่ได้กรอก ไม่ได้แปลว่าปิดรับสมัคร (ลงทะเบียนผ่านฟอร์มได้เสมอ) — ห้ามบอกว่า "ไม่มีคลาส"
             lines.append("")
-            lines.append("📅 ยังไม่มีคลาสที่เปิดรับในตอนนี้ ติดตามประกาศได้เลยครับ")
+            lines.append("📝 ลงทะเบียนได้ที่ปุ่มด้านล่าง · ถามวันเริ่มเรียนกับแอดมินได้เลยครับ")
         a0 = accts[0]
         if a0.get("account_no"):
             lines.append("")

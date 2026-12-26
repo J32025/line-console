@@ -60,6 +60,17 @@ def test_course_info_content_and_no_private_links(env):
     assert any(a["type"] == "uri" for a in acts) and any(a.get("text") == "ติดต่อแอดมิน" for a in acts)
 
 
+def test_no_class_rows_never_claims_registration_is_closed(env, monkeypatch):
+    async def sel(t, params=None, **k):
+        return ACCTS if t == "payment_accounts" else []
+    monkeypatch.setattr(core.supa, "select", sel)
+    env["reg_liff_url"] = "https://liff.line.me/123"
+    t = asyncio.run(core._course_info_messages("fc"))[0]["text"]
+    assert "ยังไม่มีคลาส" not in t and "ลงทะเบียนได้ที่ปุ่มด้านล่าง" in t
+    env.pop("reg_liff_url")
+    assert "ยังไม่มีคลาส" not in asyncio.run(core._course_info_messages("fc"))[0]["text"]
+
+
 def test_unknown_course(env):
     t = asyncio.run(core._course_info_messages("ZZ"))[0]["text"]
     assert "ยังไม่พบ" in t
